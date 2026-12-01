@@ -4,14 +4,14 @@ module FalconsDeviceAdapter
 # file; the upstream public GPU API has not been adopted yet.
 using CUDA, Falcons, TOML, Scanvolver, LinearAlgebra
 
-export DevicePlan, device_block, sample_quaternion, pixel_index, close!, assert_pinned_environment
+export DevicePlan, device_block, sample_quaternion, pixel_index, close!, assert_pinned_environment, sample_hwp
 
 const FALCONS_REV = "09087784b3f7aff2085b6e8d221d1c4f53e2ef82"
 gpu_extension() = Base.get_extension(Falcons, :FalconsCUDAExt)
 
 function assert_pinned_environment()
     CUDA.functional() || error("T3/T4 requires a functional CUDA device; skipping is not success")
-    pkgversion(CUDA) == v"6.5.1" || error("this experiment is pinned to CUDA.jl 6.5.1")
+    pkgversion(CUDA) in (v"5.11.3",v"6.5.1") || error("the pinned GPU bridge requires tested CUDA.jl 5.11.3 or 6.5.1")
     pkgversion(Falcons) == v"1.1.0" || error("unsupported Falcons version")
     realpath(pkgdir(Scanvolver))==realpath(joinpath(@__DIR__,"..","..")) || error("load Scanvolver from this checkout")
     gpu_extension() === nothing && error("FalconsCUDAExt did not load")
@@ -35,7 +35,6 @@ end
 function DevicePlan(obs::Observation; coordinates=Ecliptic, max_chunk_samples=1 << 18)
     assert_pinned_environment()
     max_chunk_samples > 0 || throw(ArgumentError("max_chunk_samples must be positive"))
-    obs.hwp === nothing || throw(ArgumentError("T4 currently validates the HWP-free path"))
     host, indices = Falcons._plan_data(obs, coordinates, :all)
     data, owned = gpu_extension()._upload(host)
     return DevicePlan(host, data, owned, CUDA.device(), obs.n_samples,
@@ -67,6 +66,8 @@ end
     b=normalize(Falcons._boresight_at(p,t1)*p.dets.constant[n])
     Falcons.slerp(a,b,fi-i)
 end
+@inline sample_hwp(source::AnalyticInterpolation,k)=Falcons._hwp_at(source.data,k)
+
 function device_analytic_interpolation(plan)
     p=plan.host
     p.interp && p.attitude isa SpinningScanningStrategy && p.perturbation===nothing && all(iszero,p.dets.len)
@@ -88,6 +89,8 @@ function device_block(f, plan::DevicePlan, samples::UnitRange{Int}, detector::In
         end
     end
 end
+
+@inline sample_hwp(data,k)=Falcons._hwp_at(data,k)
 
 @inline sample_quaternion(data, sample, detector) = Falcons._sample_quat(data, sample, detector)
 @inline pixel_index(resolution,theta,phi) = Falcons._ang2pix_ring(resolution,theta,phi)

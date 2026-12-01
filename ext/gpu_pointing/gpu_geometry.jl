@@ -77,13 +77,15 @@ end
 @inline sample_index(first_sample::Integer,i)=first_sample+i-1
 
 function geometry_kernel!(pixel, psi, alpha, beta, gamma, bad,
-                          data, theta_center, phi_center, resolution, first_sample, detector, count)
+                          data, theta_center, phi_center, resolution, first_sample, detector, count, eta=nothing)
     i = (blockIdx().x - 1) * blockDim().x + threadIdx().x
     stride = gridDim().x * blockDim().x
     while i <= count
         q = sample_quaternion(data, sample_index(first_sample,i), detector)
         theta, phi, orientation = Falcons.compute_pointing_and_orientation(q)
-        if isfinite(theta) && isfinite(phi) && isfinite(orientation)
+        mechanical=eta===nothing ? 0.0 : sample_hwp(data,sample_index(first_sample,i))
+        eta===nothing || (eta[i]=mechanical)
+        if isfinite(theta) && isfinite(phi) && isfinite(orientation) && isfinite(mechanical)
             p = pixel_index(resolution, theta, phi)
             a, b, g = relative_zyz(q, theta_center[p], phi_center[p])
             pixel[i] = p
@@ -99,6 +101,20 @@ function geometry_kernel!(pixel, psi, alpha, beta, gamma, bad,
     return nothing
 end
 
+function allocate_geometry(n,has_hwp)
+    owned=CuArray[]
+    own(a)=(push!(owned,a);a)
+    try
+        out=(pixel=own(CuArray{Int}(undef,n)),psi=own(CuArray{Float64}(undef,n)),
+             alpha=own(CuArray{Float64}(undef,n)),beta=own(CuArray{Float64}(undef,n)),gamma=own(CuArray{Float64}(undef,n)))
+        has_hwp && (out=merge(out,(eta=own(CuArray{Float64}(undef,n)),)))
+        bad=own(CUDA.zeros(Int32,1))
+        return out,bad
+    catch
+        CUDA.synchronize();foreach(CUDA.unsafe_free!,owned);rethrow()
+    end
+end
+
 """
 Generate one bounded time chunk on the GPU. Input transfers are the fixed scan
 plan (once), the nside-dependent pixel centers (once), and, in interpolated mode,
@@ -111,15 +127,13 @@ function geometry_chunk(plan::DevicePlan, grid::PixelGrid, samples::UnitRange{In
     grid.closed && throw(ArgumentError("pixel grid is closed"))
     CUDA.device() == grid.device || throw(ArgumentError("pixel grid is on another device"))
     n = length(samples)
-    out = (pixel=CuArray{Int}(undef,n), psi=CuArray{Float64}(undef,n),
-           alpha=CuArray{Float64}(undef,n), beta=CuArray{Float64}(undef,n),
-           gamma=CuArray{Float64}(undef,n))
-    bad = CUDA.zeros(Int32, 1)
+    out,bad=allocate_geometry(n,plan.host.has_hwp)
     try
         device_block(plan, samples, detector) do data
             @cuda threads=256 blocks=min(cld(n,256),65535) geometry_kernel!(
                 out.pixel, out.psi, out.alpha, out.beta, out.gamma, bad, data,
-                grid.theta, grid.phi, grid.resolution, first(samples), detector, n)
+                grid.theta, grid.phi, grid.resolution, first(samples), detector, n,
+                hasproperty(out,:eta) ? out.eta : nothing)
         end
         Array(bad)[1] == 0 || error("non-finite generated pointing")
         return out
