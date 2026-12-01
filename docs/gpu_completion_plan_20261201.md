@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | G1 | sky harmonic bankをHDF5からバッチ読込し、同じE_sumを再利用 | 複数バッチ/端数バッチが全載せと一致。moment/E構築回数がsky数で増えない。メモリ計画・保存形式・計測に反映 | 完了：34/34。5スカイのbatch 5/2/1がT2aと一致、構築回数不変。`sky_bank_r2/` |
 | G2 | 補間走査とGalactic座標を接続 | 同じモード・座標のCPU参照と全マスク/統計量/マップ一致。時間表の署名と疎なアンカー処理を検査。anchor転送を計上 | 完了：51/51。exact Galactic、補間Ecliptic/GalacticをCPU角度の既存経路と全マップ照合。解析アンカーはGPU生成。`modes/` |
-| G3 | 検証コードをパッケージの任意依存extensionから呼べるよう整理 | Falconsをweakdepにし、load順を問わず呼出可能。既存RingScanBuffer経路・Falconsなしの本体テストを維持。固定private bridgeの制約を明記 | 未着手 |
+| G3 | 検証コードをパッケージの任意依存extensionから呼べるよう整理 | Falconsをweakdepにし、load順を問わず呼出可能。既存RingScanBuffer経路・Falconsなしの本体テストを維持。固定private bridgeの制約を明記 | 完了：通常APIの全マップ照合、両load順、FalconsなしのPkg.test合格。`extension_api/`、`package_tests.log` |
 | G4 | 失敗時解放・出力チェックポイント・再開とprovenance | setup/途中失敗の陰性対照、入力/設定不一致は再開拒否、再開とfreshが一致。完了済み画素を信頼できる記録とread API | 未着手 |
 | G5 | Float32計算を選択可能にし、Float64統計量と独立参照で測定 | 同一基底のmoment比較、最終マップ誤差・コストの報告。科学的な許容誤差は承認せず残す | 未着手 |
 | G6 | HWPありの既存機能との接続 | 既存の理想/非理想HWPのCPU/単検出器参照に対し、異なる2検出器のraw和・合算マップが一致。規約を保存 | 未着手 |

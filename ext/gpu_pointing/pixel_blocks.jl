@@ -1,0 +1,55 @@
+module GPUWorkPlanning
+using Scanvolver
+const SV=Scanvolver
+export payload_estimate,plan_pixel_blocks
+
+"Conservative live-array bound, plus an explicit context/library reserve."
+function payload_estimate(cp,mp,p;chunk_capacity=1<<18,l_tile=8,workspace_limit=512<<20,reserve=512<<20)
+    p=Int128(p);l=Int128(cp.lstop-cp.lstart+1);q=Int128(2mp.kappa+1)
+    n=Int128(2mp.nmax+1);m=Int128(2SV.calc_Mmax(cp,cp.lstop)+1);tile=Int128(min(l_tile,l))
+    skycount=Int128(cp.numofsky);ringwidth=Int128(4cp.nside_output)
+    ring=SV.ring_memory_bytes(cp,ringwidth,1,tile;precision=Float64)
+    alm=Int128(2cp.lstop+1)*3*skycount*l*16
+    table=Int128(mp.beta_order)*q*n*l*8+m*n*4
+    grid=Int128(12cp.nside_output^2)*16
+    chunk=Int128(chunk_capacity)*(40+32)+4
+    full_sky=skycount*3m*tile*ringwidth*16
+    beam_fixed=(3q*m*tile+3n*tile)*16
+    fixed=ring.ringd_plan+ring.ringd+alm+table+grid+chunk+full_sky*2+beam_fixed+workspace_limit+reserve
+    moments=2Int128(mp.beta_order)*q*n*p*16
+    operator=3m*l*p*2*16
+    tile_arrays=(2q*m*tile+3m*tile+6m*tile+skycount*3m*tile+2skycount)*p*16
+    stats=p*(8+16+16+12)
+    return (;total=fixed+moments+operator+tile_arrays+stats,fixed,moments,operator,tile_arrays,
+             reserve=Int128(reserve),workspace_limit=Int128(workspace_limit))
+end
+
+function plan_pixel_blocks(cp,mp;band_rings=4,max_pixels=typemax(Int),budget_bytes=8<<30,
+                           chunk_capacity=1<<18,l_tile=8,workspace_limit=512<<20,reserve=512<<20)
+    max_pixels>=1 && budget_bytes>0 || throw(ArgumentError("invalid memory budget or pixel cap"))
+    kwargs=(;chunk_capacity,l_tile,workspace_limit,reserve)
+    payload_estimate(cp,mp,1;kwargs...).total<=budget_bytes ||
+        throw(ArgumentError("resident context, sky workspace and one pixel exceed the device budget"))
+    lo=1;hi=min(Int(max_pixels),12cp.nside_output^2)
+    while lo<hi
+        mid=lo+(hi-lo+1)÷2
+        if payload_estimate(cp,mp,mid;kwargs...).total<=budget_bytes;lo=mid;else;hi=mid-1;end
+    end
+    cap=lo;tile=min(l_tile,SV.max_indexable_l_tile(cp,cap),cp.lstop-cp.lstart+1)
+    tile>=1 || throw(ArgumentError("one l tile exceeds Int32 indexing"))
+    starts=[first(ring_pixel_range(cp,r)) for r in 1:ring_count(cp)]
+    blocks=NamedTuple{(:first_ring,:last_ring,:first_pixel,:last_pixel),NTuple{4,Int}}[]
+    for ring in 1:band_rings:ring_count(cp)
+        stop_ring=min(ring+band_rings-1,ring_count(cp))
+        first_pixel,_=ring_pixel_range(cp,ring);_,last_pixel=ring_pixel_range(cp,stop_ring)
+        for first_p in first_pixel:cap:last_pixel
+            last_p=min(first_p+cap-1,last_pixel)
+            push!(blocks,(first_ring=searchsortedlast(starts,first_p),last_ring=searchsortedlast(starts,last_p),
+                          first_pixel=first_p,last_pixel=last_p))
+        end
+    end
+    estimate=payload_estimate(cp,mp,maximum(b.last_pixel-b.first_pixel+1 for b in blocks);
+                              chunk_capacity,l_tile=tile,workspace_limit,reserve)
+    return (;blocks,max_pixels=cap,l_tile=tile,estimated_peak_bytes=Int(estimate.total),budget_bytes=Int(budget_bytes))
+end
+end
