@@ -95,3 +95,57 @@ single-detector maps, so only route C exposes the missing `N_dp`.
 `$RES/t2a/t2a_maps.h5` holds the reference maps (`distinct_route_a`, h5py shape
 `(sky, IQU, pixel)`, RING order, NaN unseen), hit counts, weight sums, weighted
 `h2`, `h4` and `1/cond`, for comparison with the GPU E_sum path (T6).
+
+After the Codex review of `5e23db8` the verifier checks masks for every sky and
+Stokes component (a pixel must be finite in all components or in none), runs two
+comparator self-tests that must fail (a finite value in one component of a
+rejected pixel, a NaN in one component of a valid pixel), records the expected
+outcome of every check for the mode, and exits with status 1 on any deviation.
+The rerun is in `$RES/t2a_r2` and `$RES/t2a_r2_hit_agnostic`: every expected
+outcome held (exit 0), and all map datasets are bit-identical to `$RES/t2a` and
+`$RES/t2a_hit_agnostic`. With the tolerance set to 1e-16 the same run exits 1
+(`$RES/probe_exit`).
+
+## T2b: physical check against litebird_sim/ducc0
+
+`t2b_reference.py` makes the reference: the TOD of every detector and sky from
+`ducc0.totalconvolve.Interpolator`, called exactly as litebird_sim calls it
+without HWP (double precision, epsilon from the config), then a weighted
+binning written independently of Scanvolver (real 3x3 normal equations; only the
+rcond mask rule is Scanvolver's, so masks are comparable). The first 20000
+samples of each detector are also run through `litebird_sim.add_convolved_sky`
+and agree exactly. `t2b_settings.sh` runs the smoke and T2a scripts at several
+`(kappa, beta_order)`; `t2b_compare.py` applies the criteria in its header and
+exits 1 if one fails.
+
+```sh
+$P -I $D/t2b_reference.py $D/config.toml $RES/inputs $RES/t2b/reference
+# same with t2b_reference_epsilon = 1e-12 in a config copy -> $RES/t2b/reference_eps1e-12
+$D/t2b_settings.sh $D/config.toml $RES/inputs $RES/t2b <worktree> 0 4:16 6:16 8:16 12:16 16:16
+$D/t2b_settings.sh $D/config.toml $RES/inputs $RES/t2b <worktree> 1 8:8 16:3 16:4 16:6 16:8 16:12
+$P -I $D/t2b_compare.py $D/config.toml $RES/t2b
+```
+
+Results (2026-12-01), error = max |dm| / max |m_ref| over the combined map and both
+single-detector maps, all skies and Stokes; masks equal in every case:
+
+| kappa / beta_order | vs reference (eps 1e-10) | vs reference (eps 1e-12) |
+|---|---|---|
+| 4 / 16 | 2.1e-4 | 2.1e-4 |
+| 6 / 16 | 1.7e-6 | 1.7e-6 |
+| 8 / 16 | 1.8e-8 | 1.8e-8 |
+| 12 / 16 | 5.3e-11 | 1.7e-12 |
+| 16 / 16 | 5.3e-11 | 1.7e-12 |
+| 16 / 3 | 5.7e-3 | 5.7e-3 |
+| 16 / 4 | 2.5e-4 | 2.5e-4 |
+| 16 / 6 | 1.1e-6 | 1.1e-6 |
+| 16 / 8 | 3.9e-9 | 3.9e-9 |
+| 16 / 12 | 5.3e-11 | 1.7e-12 |
+| **8 / 8 (config)** | **1.8e-8** | **1.8e-8** |
+
+The two references differ by 5.4e-11, which is the floor of the middle column.
+Converged Scanvolver agrees with the eps 1e-12 reference to 1.7e-12, so the
+conventions (psi, beam frame, polarisation sign, normalisation) match
+litebird_sim. At the config setting the error is the kappa truncation (1.8e-8 at
+beta_order 16) plus a smaller beta_order part (3.9e-9 at kappa 16). All five
+criteria pass; every setting's T2a run also met its expected outcomes.
