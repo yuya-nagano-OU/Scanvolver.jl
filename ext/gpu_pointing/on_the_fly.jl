@@ -2,11 +2,12 @@ include("pixel_blocks.jl")
 include("sky_bank.jl")
 include("checkpoint.jl")
 include("hwp_config.jl")
+include("beam_bank.jl")
 module GPUOnTheFly
 
 using CUDA,Falcons,Scanvolver,Healpix,HDF5,TOML,LinearAlgebra
 using ..FalconsDeviceAdapter,..GPUPointingGeometry,..GPURawMoments,..GPUTimeBlocks
-using ..GPUWorkPlanning,..StreamingSkyBank,..PointingCheckpoints,..PointingHWPConfig
+using ..GPUWorkPlanning,..StreamingSkyBank,..PointingCheckpoints,..PointingHWPConfig,..StreamingBeamBank
 const SV=Scanvolver
 export convolve_case,observation,save_coverage,load_coverage
 
@@ -18,12 +19,26 @@ function coordinate_system(cfg)
     throw(ArgumentError("unsupported coordinate system: $frame"))
 end
 
+function scan_and_instrument(cfg)
+    s=cfg["scan"]
+    keys=("precession_angle_deg","precession_period_min","spin_rpm","spin_angle_deg")
+    if any(k->haskey(s,k),keys)
+        all(k->haskey(s,k),keys) || throw(ArgumentError("provide all four custom scan parameters"))
+        all(k->isfinite(s[k]),keys) && s["precession_period_min"]>0 || throw(ArgumentError("invalid custom scan parameters"))
+        scan=SpinningScanningStrategy(spin_sun_angle_rad=deg2rad(Float64(s["precession_angle_deg"])),
+            precession_rate_hz=1/(60Float64(s["precession_period_min"])),spin_rate_hz=Float64(s["spin_rpm"])/60)
+        inst=InstrumentInfo(name="Scanvolver custom scan",spin_boresight_angle_rad=deg2rad(Float64(s["spin_angle_deg"])))
+        return scan,inst
+    end
+    satellite_preset(Symbol(s["preset"]))
+end
+
 function observation(cfg,det)
     mode=cfg["scan"]["mode"]
     mode in ("exact","interpolated") || throw(ArgumentError("unknown scan mode: $mode"))
     use_hwp=hwp_enabled(cfg)
     coordinate_system(cfg)
-    scan,inst=satellite_preset(Symbol(cfg["scan"]["preset"]))
+    scan,inst=scan_and_instrument(cfg)
     q=detector_quat(deg2rad(det["focal_theta_deg"]),deg2rad(det["focal_phi_deg"]);ψ=deg2rad(det["orientation_deg"]))
     iszero(det["pol_angle_rad"]) || throw(ArgumentError("put the polarization orientation in the detector quaternion"))
     info=DetectorInfo(name=det["name"],sampling_rate_hz=Float64(cfg["scan"]["sampling_rate_hz"]),quat=q,pol_angle_rad=0.0)
@@ -71,8 +86,8 @@ end
 # Explicit kernels avoid allocating contiguous CuArray views whose independent
 # storage references can retain whole operator parents until the next host GC.
 function operator_add_kernel!(sum,effective,first_term,weight)
-    i=(blockIdx().x-1)*blockDim().x+threadIdx().x
-    stride=gridDim().x*blockDim().x
+    i=(Int(blockIdx().x)-1)*Int(blockDim().x)+Int(threadIdx().x)
+    stride=Int(gridDim().x)*Int(blockDim().x)
     nt=size(effective,1);np=size(effective,3)
     while i<=length(effective)
         j=i-1;t=j%nt+1;j÷=nt;p=j%np+1;spin=j÷np+1
@@ -86,8 +101,8 @@ function add_detector_operator!(sum,effective,first_term,weight)
     nothing
 end
 function operator_copy_kernel!(out,sum,first_term,first_pixel)
-    i=(blockIdx().x-1)*blockDim().x+threadIdx().x
-    stride=gridDim().x*blockDim().x;nt=size(out,1);np=size(out,3)
+    i=(Int(blockIdx().x)-1)*Int(blockDim().x)+Int(threadIdx().x)
+    stride=Int(gridDim().x)*Int(blockDim().x);nt=size(out,1);np=size(out,3)
     while i<=length(out)
         j=i-1;t=j%nt+1;j÷=nt;p=j%np+1;spin=j÷np+1
         out[i]=sum[first_term+t-1,1,first_pixel+p-1,spin]
@@ -118,9 +133,10 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                        chunk_capacity::Int=1<<18,l_tile::Int=8,device::Int=0,
                        selection::Symbol=:coverage,detector_order=collect(eachindex(cfg["detector"])),
                        metadata_budget::Int=256<<20,workspace_limit::Int=512<<20,
-                       reclaim_per_band::Bool=true,sky_batch_size::Int=8,
+                       reclaim_per_band::Bool=true,sky_batch_size::Int=8,beam_cache_budget::Int=256<<20,
                        max_pixels::Int=typemax(Int),device_budget_bytes::Int=0,
                        band_limit::Int=typemax(Int),resume::Bool=false,block_indices=nothing,progress_callback=nothing,block_partition::Tuple{Int,Int}=(0,1))
+    cfg=deepcopy(cfg)
     wall_started=time()
     assert_pinned_environment()
     selection in (:coverage,:full) || throw(ArgumentError("unknown selector"))
@@ -143,16 +159,15 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     all(w->isfinite(w)&&w>0,weights) || throw(ArgumentError("detector weights must be positive and finite"))
     bank=H5SkyBank(joinpath(input_dir,"sky_alm.h5"),h["lmax"])
     observations=[observation(cfg,d) for d in dets]
-    raw_blm=h5read(joinpath(input_dir,"beam_alm.h5"),"blm_teb")
+    beam_bank=H5BeamBank(joinpath(input_dir,"beam_alm.h5"),h["lmax"])
     nsky=bank.nsky
     batch_size=min(nsky,sky_batch_size)
     cp=ConvolutionParams(nside_output=h["nside"],lstart=0,lstop=h["lmax"],lmax=h["lmax"],numofsky=batch_size,numofbeam=1,bnmax=h["bnmax"],κ=c["kappa"],HWP=use_hwp,HWP_rpm=use_hwp ? Float64(cfg["hwp"]["angular_speed_radpsec"])*60/(2pi) : nothing)
     beam_indices=Int[get(det,"beam_index",d) for (d,det) in enumerate(dets)]
-    all(i->1<=i<=size(raw_blm,3),beam_indices) || throw(ArgumentError("invalid beam index"))
-    beam_cache=Dict(i=>prepare_detector_beam(cp,permutedims(raw_blm[:,:,i],(2,1)),cfg;precision=T) for i in unique(beam_indices))
-    blms=[beam_cache[i] for i in beam_indices]
+    all(i->1<=i<=beam_bank.nbeam,beam_indices) || throw(ArgumentError("invalid beam index"))
     physical_cp=cp
-    cp=SV._geometry_params(cp,blms[1])
+    beam_cache=PreparedBeamCache(beam_bank,physical_cp,cfg;precision=T,budget=beam_cache_budget)
+    cp=SV._geometry_params(physical_cp,get_beam!(beam_cache,first(beam_indices)))
     mp=automatic_scan_plan(cp;beta_order=c["beta_order"],precision=T)
     available_budget=floor(Int,0.8*SV._available_device_bytes())
     device_budget_bytes=device_budget_bytes>0 ? min(device_budget_bytes,available_budget) : available_budget
@@ -196,20 +211,24 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
         "raw sum w*S, raw sum w*S*exp(2im*(psi+2eta)); eta in each detector beam focal plane" :
         "raw sum w*S, raw sum w*S*exp(2im*psi); HWP absent"
     HDF5.attributes(file)["hwp_enabled"]=use_hwp
-    use_hwp && SV.write_hwp_provenance(file,blms[1])
+    if use_hwp
+        SV.write_hwp_provenance(file,get_beam!(beam_cache,first(beam_indices)))
+        HDF5.attributes(file)["hwp_fourier_modes_scope"]="first detector; see detector_hwp_modes for all detectors"
+    end
+    file["detector_hwp_modes"]=fill("",ndet)
     end
     valid_pixels=sum(read(writer.valid)[done.==1]);resumed_blocks=count(==(1),done)
     timing=Dict("setup"=>time()-setup_started,"coverage"=>0.0,"geometry"=>0.0,"moments"=>0.0,
-                "operators"=>0.0,"sky_input"=>0.0,"sky_contraction"=>0.0,"solve"=>0.0)
+                "operators"=>0.0,"beam_input"=>0.0,"sky_input"=>0.0,"sky_contraction"=>0.0,"solve"=>0.0,"ringd"=>0.0)
     counts=Dict("prepass_samples"=>0,"generated_samples"=>0,"selected_hits"=>0,"block_metadata_upload_bytes"=>0,
                 "coverage_metadata_bytes"=>0,"cached_metadata_bytes"=>0,"gemm_chunks"=>0,"direct_chunks"=>0,
-                "operator_builds"=>0,"moment_states"=>0,"sky_batch_uploads"=>0)
+                "operator_builds"=>0,"moment_states"=>0,"sky_batch_uploads"=>0,"ringd_builds"=>0)
     counts["selected_hits"]=sum(read(writer.hits)[done.==1])
     footprint=Dict("max_pixel_block"=>0,"max_moment_bytes"=>0,"max_operator_sum_bytes"=>0,
                    "max_gemm_workspace_bytes"=>0,"max_geometry_bytes"=>0,"max_sky_batch_count"=>0,"max_sky_bank_bytes"=>0)
     footprint["max_gemm_workspace_estimate_bytes"]=0
     cached=Dict{Int,CoverageTable}();coverage_paths=String[]
-    start=time();band_records=Any[]
+    start=time();band_records=Any[];last_ringd_ring=0
         for (d,det) in enumerate(dets)
             path=joinpath(output_dir,"coverage_$(d).h5");push!(coverage_paths,path)
             if selection==:coverage
@@ -250,8 +269,12 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                     plan=nothing
                     try
                         plan=DevicePlan(observations[d];coordinates=coordinate_system(cfg),max_chunk_samples=chunk_capacity)
-                        modes=use_hwp ? blms[d].modes : [:constant]
-                        components=use_hwp ? blms[d].components : [blms[d]]
+                        input_elapsed=@elapsed blm=get_beam!(beam_cache,beam_indices[d])
+                        timing["beam_input"]+=input_elapsed
+                        modes=use_hwp ? blm.modes : [:constant]
+                        components=use_hwp ? blm.components : [blm]
+                        metadata=file["detector_hwp_modes"]
+                        try;metadata[d:d]=[join(string.(modes),",")];finally;close(metadata);end
                         for (component_number,(mode,beam_component)) in enumerate(zip(modes,components))
                         state=RawMomentState(mp,pixels;hwp_mode=mode,demodulate_hwp=use_hwp)
                         try
@@ -317,7 +340,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                 denominator=ifelse.(valid,weights_band,1.0)
                 ds.h2[pixels]=h2_band./denominator
                 ds.h4[pixels]=h4_band./denominator
-                solve_before=timing["solve"];input_before=timing["sky_input"]
+                solve_before=timing["solve"];input_before=timing["sky_input"];ringd_before=timing["ringd"]
                 elapsed=@elapsed for sky_indices in sky_batches(bank,batch_size)
                     sky_cp=ConvolutionParams(cp;numofsky=length(sky_indices))
                     input_elapsed=@elapsed begin
@@ -340,7 +363,12 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                     try
                         active=ActiveRingPixels(Int32.(collect(positions)),geo.pixel_count)
                         acc=CUDA.zeros(Complex{T},length(sky_indices),1,length(destination),2)
-                        ringd=ringd_blocks_recursion_gpu!(context.ringd,cp,geo.theta)
+                        if last_ringd_ring!=ring
+                            ringd_elapsed=@elapsed ringd=ringd_blocks_recursion_gpu!(context.ringd,cp,geo.theta)
+                            timing["ringd"]+=ringd_elapsed;counts["ringd_builds"]+=1;last_ringd_ring=ring
+                        else
+                            ringd=context.ringd.ringd
+                        end
                         for lf in cp.lstart:l_tile:cp.lstop
                             ll=min(lf+l_tile-1,cp.lstop)
                             terms=((lf-cp.lstart)*terms_per_l+1):((ll-cp.lstart+1)*terms_per_l)
@@ -372,7 +400,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                         CUDA.synchronize();CUDA.unsafe_free!(device_alm.values)
                     end
                 end
-                timing["sky_contraction"]+=elapsed-(timing["solve"]-solve_before)-(timing["sky_input"]-input_before)
+                timing["sky_contraction"]+=elapsed-(timing["solve"]-solve_before)-(timing["sky_input"]-input_before)-(timing["ringd"]-ringd_before)
             finally
                 CUDA.synchronize();foreach(CUDA.unsafe_free!,owned)
             end
@@ -398,7 +426,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                      "detector_order"=>detector_order,"valid_pixels"=>valid_pixels,"bands"=>band_records,
                      "hwp_enabled"=>use_hwp,"hwp_response"=>cfg["scan"]["hwp"],
                      "precision"=>string(T),"statistics_precision"=>"Float64","beta_max"=>Float64(mp.beta_max),
-                     "run_fingerprint"=>fingerprint,"resumed_blocks"=>resumed_blocks,
+                     "beam_bank"=>cache_summary(beam_cache),"run_fingerprint"=>fingerprint,"resumed_blocks"=>resumed_blocks,
                      "device"=>device,"partition_rank"=>rank,"partition_count"=>parts,
                      "completed_blocks"=>count(==(1),done),"planned_blocks"=>length(work.blocks),
                      "planned_max_pixels"=>work.max_pixels,"estimated_peak_bytes"=>work.estimated_peak_bytes,

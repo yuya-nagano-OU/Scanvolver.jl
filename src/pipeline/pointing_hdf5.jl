@@ -39,7 +39,8 @@ function read_pointing_hdf5(path::AbstractString;pixels=Colon(),skies=Colon(),re
         bad=.!committed
         m[bad,:,:].=NaN;rhs[bad,:,:].=0;hits[bad,:].=0;p2[bad,:].=0;p4[bad,:].=0
         weight[bad].=0;h2[bad].=0;h4[bad].=0;ic[bad].=0
-        return (;map=m,weighted_rhs=rhs,hits,detector_psi2_sum=p2,detector_psi4_sum=p4,weight_sum=weight,h2,h4,inverse_condition=ic,
+        modes=haskey(file,"detector_hwp_modes") ? read(file["detector_hwp_modes"]) : fill("unknown",size(hits,2))
+        return (;detector_hwp_modes=modes,map=m,weighted_rhs=rhs,hits,detector_psi2_sum=p2,detector_psi4_sum=p4,weight_sum=weight,h2,h4,inverse_condition=ic,
                 committed_pixels=committed,block_completed=done,run_state=state,
                 provenance=read(attrs["provenance_toml"]),fingerprint=read(attrs["run_fingerprint"]))
     end
