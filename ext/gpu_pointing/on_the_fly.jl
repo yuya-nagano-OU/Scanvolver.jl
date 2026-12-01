@@ -120,7 +120,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                        metadata_budget::Int=256<<20,workspace_limit::Int=512<<20,
                        reclaim_per_band::Bool=true,sky_batch_size::Int=8,
                        max_pixels::Int=typemax(Int),device_budget_bytes::Int=0,
-                       band_limit::Int=typemax(Int),resume::Bool=false,block_indices=nothing,progress_callback=nothing)
+                       band_limit::Int=typemax(Int),resume::Bool=false,block_indices=nothing,progress_callback=nothing,block_partition::Tuple{Int,Int}=(0,1))
     wall_started=time()
     assert_pinned_environment()
     selection in (:coverage,:full) || throw(ArgumentError("unknown selector"))
@@ -162,7 +162,9 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     selected_indices=block_indices===nothing ? collect(eachindex(work.blocks)) : Int.(collect(block_indices))
     allunique(selected_indices) && all(i->1<=i<=length(work.blocks),selected_indices) ||
         throw(ArgumentError("block_indices must be unique valid block numbers"))
-    selected_indices=Set(first(sort(selected_indices),min(band_limit,length(selected_indices))))
+    rank,parts=block_partition
+    parts>0 && 0<=rank<parts || throw(ArgumentError("invalid block partition"))
+    selected_indices=Set(i for i in first(sort(selected_indices),min(band_limit,length(selected_indices))) if (i-1)%parts==rank)
     fingerprint,provenance=run_fingerprint(cfg,input_dir,work.blocks,Dict(
         "selection"=>String(selection),"coverage_block"=>coverage_block,"chunk_capacity"=>chunk_capacity,
         "l_tile"=>l_tile,"sky_batch_size"=>batch_size,"detector_order"=>detector_order,
@@ -397,6 +399,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                      "hwp_enabled"=>use_hwp,"hwp_response"=>cfg["scan"]["hwp"],
                      "precision"=>string(T),"statistics_precision"=>"Float64","beta_max"=>Float64(mp.beta_max),
                      "run_fingerprint"=>fingerprint,"resumed_blocks"=>resumed_blocks,
+                     "device"=>device,"partition_rank"=>rank,"partition_count"=>parts,
                      "completed_blocks"=>count(==(1),done),"planned_blocks"=>length(work.blocks),
                      "planned_max_pixels"=>work.max_pixels,"estimated_peak_bytes"=>work.estimated_peak_bytes,
                      "device_budget_bytes"=>work.budget_bytes,"streamed_output"=>true,"saved_sufficient_statistics"=>true)
