@@ -56,3 +56,42 @@ records the sha256 of every input file.
 
 `explore_conditioning.jl` is the exploration that chose the spans: with 7 days
 only 5% of single-detector pixels passed `rcond`.
+
+## T2a: algebraic check of the combination
+
+`t2a_algebra.jl` builds the detector-combined maps in two ways and checks them
+against two independent references (see the header of the script):
+
+- route A, sum after contraction (per-detector hit-averaged accumulators, times
+  `w_d N_dp`, summed, solved with weighted `h2`, `h4`);
+- route B, sum before contraction (`E_d` times `w_d N_dp`, summed on the union of
+  hit pixels, one contraction per sky): the structure of the planned E_sum path;
+- route C, same beam on both detectors: one unmodified `convolve_to_hdf5` run on
+  the merged scan with samples replicated 2:5 (= weights 1:2.5);
+- single-detector pixels against the smoke maps.
+
+```sh
+julia --project=<this worktree> $D/t2a_algebra.jl $D/config.toml $RES/inputs $RES/smoke $RES/t2a 0 hit-weighted
+julia --project=<this worktree> $D/t2a_algebra.jl $D/config.toml $RES/inputs $RES/smoke $RES/t2a_hit_agnostic 1 hit-agnostic
+```
+
+Results (2026-12-01, Float64, kappa 8, beta_order 8, l_tile 8), max |dm| / max |m|
+over pixels valid in both, all Stokes and skies; tolerance 1e-10:
+
+| check | hit-weighted | hit-agnostic (negative control) |
+|---|---|---|
+| distinct beams, route A vs B (8695 px) | 4.2e-14 | 5.5e-14 |
+| A-only pixels vs smoke A (581 px) | 1.8e-14 | 0 |
+| B-only pixels vs smoke B (168 px) | 8.7e-15 | 1.1e-14 |
+| same beam, route A vs C (8695 px) | 2.6e-12 | 0.71, 9 mask mismatches |
+| same beam, route B vs C | 2.6e-12 | 0.71 |
+| overlap pixels only, route A vs C (7946 px) | 2.6e-12 | 0.71 |
+
+Masks agree exactly in every hit-weighted check. The negative control combines
+hit-averaged quantities with `w_d` alone, as `detector_groups` does for
+co-pointed detectors: routes A and B still agree with each other and with the
+single-detector maps, so only route C exposes the missing `N_dp`.
+
+`$RES/t2a/t2a_maps.h5` holds the reference maps (`distinct_route_a`, h5py shape
+`(sky, IQU, pixel)`, RING order, NaN unseen), hit counts, weight sums, weighted
+`h2`, `h4` and `1/cond`, for comparison with the GPU E_sum path (T6).
