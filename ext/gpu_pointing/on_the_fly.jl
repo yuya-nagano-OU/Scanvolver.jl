@@ -133,7 +133,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                        chunk_capacity::Int=1<<18,l_tile::Int=8,device::Int=0,
                        selection::Symbol=:coverage,detector_order=collect(eachindex(cfg["detector"])),
                        metadata_budget::Int=256<<20,workspace_limit::Int=512<<20,
-                       reclaim_per_band::Bool=true,sky_batch_size::Int=8,beam_cache_budget::Int=256<<20,
+                       reclaim_per_band::Bool=true,sky_batch_size::Int=8,beam_cache_budget::Int=256<<20,sky_cache_budget::Int=2<<30,
                        max_pixels::Int=typemax(Int),device_budget_bytes::Int=0,
                        band_limit::Int=typemax(Int),resume::Bool=false,block_indices=nothing,progress_callback=nothing,block_partition::Tuple{Int,Int}=(0,1))
     cfg=deepcopy(cfg)
@@ -157,7 +157,8 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     use_hwp=hwp_enabled(cfg)
     weights=Float64[d["weight"] for d in dets]
     all(w->isfinite(w)&&w>0,weights) || throw(ArgumentError("detector weights must be positive and finite"))
-    bank=H5SkyBank(joinpath(input_dir,"sky_alm.h5"),h["lmax"])
+    bank=H5SkyBank(joinpath(input_dir,"sky_alm.h5"),h["lmax"];coordinates=h["coordinates"])
+    sky_cache=PackedSkyCache(bank;precision=T,budget=sky_cache_budget)
     observations=[observation(cfg,d) for d in dets]
     beam_bank=H5BeamBank(joinpath(input_dir,"beam_alm.h5"),h["lmax"])
     nsky=bank.nsky
@@ -219,7 +220,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     end
     valid_pixels=sum(read(writer.valid)[done.==1]);resumed_blocks=count(==(1),done)
     timing=Dict("setup"=>time()-setup_started,"coverage"=>0.0,"geometry"=>0.0,"moments"=>0.0,
-                "operators"=>0.0,"beam_input"=>0.0,"sky_input"=>0.0,"sky_contraction"=>0.0,"solve"=>0.0,"ringd"=>0.0)
+                "operators"=>0.0,"beam_input"=>0.0,"sky_input"=>0.0,"sky_cpu_input"=>0.0,"sky_upload"=>0.0,"sky_contraction"=>0.0,"solve"=>0.0,"ringd"=>0.0)
     counts=Dict("prepass_samples"=>0,"generated_samples"=>0,"selected_hits"=>0,"block_metadata_upload_bytes"=>0,
                 "coverage_metadata_bytes"=>0,"cached_metadata_bytes"=>0,"gemm_chunks"=>0,"direct_chunks"=>0,
                 "operator_builds"=>0,"moment_states"=>0,"sky_batch_uploads"=>0,"ringd_builds"=>0)
@@ -343,12 +344,13 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                 solve_before=timing["solve"];input_before=timing["sky_input"];ringd_before=timing["ringd"]
                 elapsed=@elapsed for sky_indices in sky_batches(bank,batch_size)
                     sky_cp=ConvolutionParams(cp;numofsky=length(sky_indices))
-                    input_elapsed=@elapsed begin
-                        prepared=load_sky_batch(bank,sky_cp,sky_indices;precision=T)
-                        device_alm=upload_alm_gpu(prepared)
+                    cpu_input_elapsed=@elapsed packed=get_sky!(sky_cache,sky_cp,sky_indices)
+                    upload_elapsed=@elapsed begin
+                        device_alm=GPUAlm{T}(CuArray(packed),sky_cp.lstart,sky_cp.lstop,sky_cp.lmax,length(sky_indices))
                         CUDA.synchronize()
                     end
-                    timing["sky_input"]+=input_elapsed
+                    timing["sky_cpu_input"]+=cpu_input_elapsed;timing["sky_upload"]+=upload_elapsed
+                    timing["sky_input"]+=cpu_input_elapsed+upload_elapsed
                     counts["sky_batch_uploads"]+=1
                     footprint["max_sky_batch_count"]=max(footprint["max_sky_batch_count"],length(sky_indices))
                     footprint["max_sky_bank_bytes"]=max(footprint["max_sky_bank_bytes"],sizeof(device_alm.values))
@@ -426,7 +428,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                      "detector_order"=>detector_order,"valid_pixels"=>valid_pixels,"bands"=>band_records,
                      "hwp_enabled"=>use_hwp,"hwp_response"=>cfg["scan"]["hwp"],
                      "precision"=>string(T),"statistics_precision"=>"Float64","beta_max"=>Float64(mp.beta_max),
-                     "beam_bank"=>cache_summary(beam_cache),"run_fingerprint"=>fingerprint,"resumed_blocks"=>resumed_blocks,
+                     "sky_bank"=>sky_cache_summary(sky_cache),"beam_bank"=>cache_summary(beam_cache),"run_fingerprint"=>fingerprint,"resumed_blocks"=>resumed_blocks,
                      "device"=>device,"partition_rank"=>rank,"partition_count"=>parts,
                      "completed_blocks"=>count(==(1),done),"planned_blocks"=>length(work.blocks),
                      "planned_max_pixels"=>work.max_pixels,"estimated_peak_bytes"=>work.estimated_peak_bytes,
