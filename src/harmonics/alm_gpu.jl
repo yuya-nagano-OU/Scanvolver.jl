@@ -65,6 +65,20 @@ function upload_alm_gpu(
     ))
     device_id === nothing || CUDA.device!(Int(device_id))
 
+    packed = _pack_alm_host(alm)
+
+    return GPUAlm{T}(
+        CuArray(packed),
+        alm.lstart,
+        alm.lstop,
+        alm.lmax,
+        alm.numofsky,
+    )
+end
+
+"Pack one validated sky batch on the CPU, without requiring a CUDA device."
+function _pack_alm_host(alm::PreparedAlm{T}) where {T}
+    _check_prepared_alm_for_upload(alm)
     l_count = alm.lstop - alm.lstart + 1
     packed = zeros(
         Complex{T},
@@ -86,11 +100,5 @@ function upload_alm_gpu(
         end
     end
 
-    return GPUAlm{T}(
-        CuArray(packed),
-        alm.lstart,
-        alm.lstop,
-        alm.lmax,
-        alm.numofsky,
-    )
+    return packed
 end
