@@ -163,7 +163,7 @@ function add_chunk!(state::RawMomentState{T},chunk;method=:auto,workspace_limit=
         @cuda threads=256 blocks=cld(p+1,256) offsets_kernel!(offsets,cursor,counts)
         selected=Int(sum(counts))
         alpha=allocate(CuArray{T}(undef,selected));beta=allocate(CuArray{T}(undef,selected))
-        gamma=allocate(CuArray{T}(undef,selected));psi=allocate(CuArray{T}(undef,selected))
+        gamma=allocate(CuArray{T}(undef,selected));psi=allocate(CuArray{Float64}(undef,selected))
         @cuda threads=256 blocks=min(cld(n,256),65535) pack_kernel!(alpha,beta,gamma,psi,cursor,
             chunk.pixel,chunk.alpha,chunk.beta,chunk.gamma,chunk.psi,first(state.pixels))
         plan=state.plan;q=2plan.kappa+1;nc=2plan.nmax+1;r=plan.beta_order
