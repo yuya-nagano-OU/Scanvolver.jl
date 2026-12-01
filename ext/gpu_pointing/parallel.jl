@@ -57,6 +57,25 @@ function merge_pointing_shards(paths,output_dir;resume::Bool=false,sky_batch_siz
                 startswith(key,"hwp_") && (writer.file[key]=read(firstfile[key]))
             end
         end
+        # Workers without assigned blocks may have empty detector mode records.
+        if any(f->haskey(f,"detector_hwp_modes"),files)
+            modes=fill("",nd)
+            for file in files
+                haskey(file,"detector_hwp_modes") || continue
+                candidate=read(file["detector_hwp_modes"])
+                length(candidate)==nd || throw(DimensionMismatch("invalid detector HWP modes"))
+                for d in 1:nd
+                    isempty(candidate[d]) && continue
+                    (isempty(modes[d]) || modes[d]==candidate[d]) || throw(ArgumentError("detector HWP modes differ between shards"))
+                    modes[d]=candidate[d]
+                end
+            end
+            if haskey(writer.file,"detector_hwp_modes")
+                writer.file["detector_hwp_modes"][:]=modes
+            else
+                writer.file["detector_hwp_modes"]=modes
+            end
+        end
         ds=writer.ds
         for (j,b) in enumerate(blocks)
             (done[j]==1 || owner[j]==0) && continue
@@ -101,6 +120,7 @@ end
 function encode_options(kwargs)
     out=Dict{String,Any}()
     for (key,value) in kwargs
+        value===nothing && key in (:progress_callback,:block_indices) && continue
         value isa Function && throw(ArgumentError("process workers do not accept callbacks"))
         out[String(key)]=value isa Symbol ? String(value) : value isa Tuple ? collect(value) : value
     end
@@ -109,6 +129,7 @@ end
 
 "Use one process per GPU, then stream disjoint committed blocks into one output."
 function parallel_case(cfg,input_dir,output_dir,devices;kwargs...)
+    cfg=deepcopy(cfg)
     ids=Int.(collect(devices))
     !isempty(ids) && allunique(ids) && all(i->0<=i<length(CUDA.devices()),ids) || throw(ArgumentError("invalid CUDA devices"))
     haskey(kwargs,:device) && throw(ArgumentError("choose devices or device, not both"))
