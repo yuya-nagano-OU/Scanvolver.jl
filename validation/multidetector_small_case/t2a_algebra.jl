@@ -24,6 +24,10 @@
 # detector_groups path does for co-pointed detectors). Routes A and B then still
 # agree with each other and with the single-detector maps, but must disagree
 # with route C wherever both detectors hit a pixel with different hit counts.
+#
+# Every check has an expected outcome for the mode, including two comparator
+# self-tests that must fail (single-element mask faults). The summary is written
+# first; the process then exits with status 1 if any outcome differs.
 
 using Scanvolver, CUDA, HDF5, TOML, LinearAlgebra
 
@@ -233,23 +237,36 @@ smoke = [read_full(joinpath(smoke_dir, "single_$(name).h5")) for name in names]
 
 band = Float64(tol["t2a_mask_rcond_band"])
 limit = Float64(tol["t2a_max_abs_over_max"])
-"""Compare x with the reference y on a pixel subset; masks from I of the first sky."""
+"""
+Compare x with the reference y on a pixel subset.
+
+Rejection is per pixel, so in each map a pixel must be finite in every sky and
+Stokes component or in none ("partial" pixels fail). Masks are compared per
+element; a pixel whose masks differ fails unless its 1/cond lies within `band`
+of rcond. Values are compared on pixels valid in both maps.
+"""
 function compare(x, y, subset)
-    vx = [isfinite(x[1, 1, p]) for p in 1:npix]
-    vy = [isfinite(y[1, 1, p]) for p in 1:npix]
-    mismatch = [p for p in subset if vx[p] != vy[p]]
-    unexplained = count(p -> abs(inverse_condition[p] - rcond) >= band, mismatch)
-    both = [p for p in subset if vx[p] && vy[p]]
-    isempty(both) && return Dict("pixels_compared" => 0, "mask_mismatch" => length(mismatch),
-                                 "mask_mismatch_outside_band" => unexplained, "pass" => false)
+    fx = isfinite.(x[:, :, subset])
+    fy = isfinite.(y[:, :, subset])
+    partial(f) = count(j -> any(f[:, :, j]) && !all(f[:, :, j]), axes(f, 3))
+    differs = [j for j in axes(fx, 3) if fx[:, :, j] != fy[:, :, j]]
+    unexplained = count(j -> abs(inverse_condition[subset[j]] - rcond) >= band, differs)
+    both = [subset[j] for j in axes(fx, 3) if all(fx[:, :, j]) && all(fy[:, :, j])]
+    result = Dict{String,Any}("pixels_compared" => length(both), "mask_mismatch" => length(differs),
+                              "mask_mismatch_outside_band" => unexplained,
+                              "partial_pixels" => partial(fx) + partial(fy))
+    if isempty(both)
+        result["pass"] = false
+        return result
+    end
     worst = 0.0
     for s in 1:nsky, q in 1:3
         reference = maximum(abs, y[s, q, both])
         worst = max(worst, maximum(abs.(x[s, q, both] .- y[s, q, both])) / reference)
     end
-    return Dict("pixels_compared" => length(both), "mask_mismatch" => length(mismatch),
-                "mask_mismatch_outside_band" => unexplained, "max_abs_over_max" => worst,
-                "pass" => unexplained == 0 && worst <= limit && !isempty(both))
+    result["max_abs_over_max"] = worst
+    result["pass"] = result["partial_pixels"] == 0 && unexplained == 0 && worst <= limit
+    return result
 end
 
 everything = collect(1:npix)
@@ -288,6 +305,28 @@ end
 overlap = [p for p in seen if all(d -> hit_map[p, d] > 0, 1:ndet)]
 checks["overlap_pixels_route_a_vs_route_c_same_beam"] = compare(maps[:same][:a], route_c, overlap)
 
+# The comparator must reject single-element faults (Codex review of 5e23db8):
+# a finite value written into one component of a rejected pixel, and a NaN
+# written into one component of a valid pixel.
+reference = maps[:distinct][:a]
+rejected = findfirst(p -> weight_map[p] > 0 && !isfinite(reference[1, 1, p]), 1:npix)
+accepted = findfirst(p -> isfinite(reference[1, 1, p]), 1:npix)
+(rejected === nothing || accepted === nothing) && error("no rejected or no valid pixel for the comparator self-test")
+fault = copy(reference); fault[nsky, 2, rejected] = 123.0
+checks["comparator_fault_finite_in_rejected_pixel"] = compare(fault, reference, everything)
+fault = copy(reference); fault[nsky, 3, accepted] = NaN
+checks["comparator_fault_nan_in_valid_pixel"] = compare(fault, reference, everything)
+
+# Expected outcome of every check in this mode; any deviation is a failure.
+route_c_checks = ("same_beam_route_a_vs_route_c", "same_beam_route_b_vs_route_c",
+                  "overlap_pixels_route_a_vs_route_c_same_beam")
+expected = Dict(name => !startswith(name, "comparator_fault_") && !(HIT_AGNOSTIC && name in route_c_checks)
+                for name in keys(checks))
+for (name, check) in checks
+    check["expected_pass"] = expected[name]
+end
+as_expected = all(checks[name]["pass"] == expected[name] for name in keys(checks))
+
 summary = Dict{String,Any}(
     "mode" => mode,
     "case_id" => cfg["case_id"], "precision" => "Float64", "kappa" => c["kappa"],
@@ -295,9 +334,14 @@ summary = Dict{String,Any}(
     "tolerance_max_abs_over_max" => limit, "tolerance_mask_band" => band,
     "replication_route_c" => replication, "valid_pixels_distinct" => valid,
     "seconds_routes_a_b" => seconds_ab, "seconds_route_c" => seconds_c,
-    "all_pass" => all(v["pass"] for v in values(checks)), "checks" => checks,
+    "as_expected" => as_expected, "checks" => checks,
 )
 open(paths.summary, "w") do io
     TOML.print(io, summary)
 end
 TOML.print(stdout, summary)
+if !as_expected
+    unexpected = sort([name for (name, check) in checks if check["pass"] != expected[name]])
+    println(stderr, "T2a: unexpected outcome in mode $mode: ", join(unexpected, ", "))
+    exit(1)
+end

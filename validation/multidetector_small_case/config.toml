@@ -72,7 +72,7 @@ psi_ell_deg = 63.0
 psi_pol_deg = 0.0
 
 [convolution]
-kappa = 8                 # T2b also runs (kappa + 4, beta_order + 4) to estimate truncation
+kappa = 8                 # T2b varies kappa and beta_order separately (t2b_settings.sh)
 beta_order = 8
 precision = "Float64"
 rcond = 1e-2              # Scanvolver default; 1/cond(M) <= rcond -> unseen
@@ -83,7 +83,10 @@ t2a_max_abs_over_max = 1e-10        # max |dm| / max |m_ref|, per Stokes, pixels
 t2a_mask_rcond_band = 1e-8          # masks must match except where |1/cond - rcond| < this
 # T2b: Scanvolver vs litebird_sim/ducc0 TOD + independent weighted binning.
 t2b_reference_epsilon = 1e-10       # ducc0 epsilon, single_precision = false
-t2b_truncation_factor = 3.0         # |dm| <= factor * |m(kappa,beta) - m(kappa+4,beta+4)| + floor
+# |dm| <= factor * |m(kappa,beta) - m(converged)| + floor, where "converged" is the
+# largest kappa and beta_order run; also e(converged) <= floor and monotone series
+# (t2b_compare.py). A single (kappa+4, beta+4) step is not a bound (Codex review).
+t2b_truncation_factor = 3.0
 t2b_floor_over_max = 1e-8
 # T4: GPU-generated geometry vs CPU path on the same pointing route.
 t4_angle_abs_rad = 1e-12            # alpha, beta, gamma (Float64); alpha+gamma only where sy < eps
