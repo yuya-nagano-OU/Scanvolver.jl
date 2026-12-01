@@ -16,3 +16,17 @@ Other controls include `band_rings`, `coverage_block`, `chunk_capacity`, `l_tile
 `selection`, `detector_order` and `device`. Existing output is never overwritten.
 """
 function convolve_pointing_to_hdf5 end
+
+"""
+    merge_pointing_hdf5(shard_paths, output_dir; resume=false, sky_batch_size=8)
+
+Experimental merge of disjoint, committed on-the-fly pixel blocks. Load Falcons
+for the writer extension. Input/config/source/block-plan provenance must match;
+overlap, running shards and (by default) missing blocks are rejected. Copying is
+bounded by a pixel block and sky batch. `require_complete=false` permits an
+explicit partial output; the normal reader rejects it unless requested.
+
+`convolve_pointing_to_hdf5(...; devices=[0,1])` runs one process per GPU and
+uses this merge automatically, with checkpoints for every worker and the merge.
+"""
+function merge_pointing_hdf5 end
