@@ -91,6 +91,12 @@ t2b_floor_over_max = 1e-8
 # T4: GPU-generated geometry vs CPU path on the same pointing route.
 t4_angle_abs_rad = 1e-12            # alpha, beta, gamma (Float64); alpha+gamma only where sy < eps
 t4_boundary_margin_rad = 1e-12      # pixel membership may differ only this close to a boundary
-# T5: moments accumulated over different time-chunk splits.
-t5_moment_rel_float64 = 1e-12
-t5_moment_rel_float32 = 1e-5
+# T5: moments accumulated over time-chunk splits. Metric: max over pixels and entries
+# of |S - S_ref| / N_p, an absolute error in hit-averaged units (moments can be near
+# zero; Codex review).
+t5_moment_rel_float64 = 1e-12           # Float64 splits vs Float64 unsplit
+# Float32 splits vs the Float64 truth must not exceed this ratio times the error of the
+# Float32 unsplit moments (chunking no less accurate than the existing single pass).
+# The T1 draft compared Float32 splits with Float32 unsplit against 1e-5; that failed
+# because the unsplit Float32 reference is itself 3e-5 to 5e-5 off the truth.
+t5_float32_max_ratio_to_unsplit = 1.0

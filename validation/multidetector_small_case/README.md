@@ -149,3 +149,36 @@ conventions (psi, beam frame, polarisation sign, normalisation) match
 litebird_sim. At the config setting the error is the kappa truncation (1.8e-8 at
 beta_order 16) plus a smaller beta_order part (3.9e-9 at kappa 16). All five
 criteria pass; every setting's T2a run also met its expected outcomes.
+
+## T5: moments accumulated over time chunks
+
+`t5_chunks.jl` splits each detector's time stream into 6 equal, 60 equal and 17
+uneven chunks (the uneven split starts with chunks of 1 and 2 samples), builds the
+existing hit-averaged moments `H_c` of every chunk and ring, and accumulates
+`S = sum_c N_c H_c` and the mapmaking statistics (`N`, `sum e^{2i psi}`,
+`sum e^{4i psi}`) in the compute precision. The error is absolute in hit-averaged
+units, `max |S - S_ref| / N_p` over pixels and moment entries (every entry of a
+hit-averaged moment has modulus <= 1).
+
+```sh
+julia --project=<this worktree> $D/t5_chunks.jl $D/config.toml $RES/inputs $RES/t5_r2 0
+```
+
+Results (2026-12-01, kappa 8, beta_order 8, GEMM moments), worst over rings:
+
+| quantity | detector A | detector B |
+|---|---|---|
+| Float64 splits vs Float64 unsplit | <= 6.2e-14 | <= 1.2e-13 |
+| psi sums (Float64), hits | 2.5e-15, exact | 2.1e-15, exact |
+| fault, one chunk dropped (must fail) | 1.0 | 0.64 to 1.0 |
+| Float32 unsplit vs Float64 truth | 3.2e-5 | 5.1e-5 |
+| Float32 splits vs Float64 truth | 9.6e-6 | 7.4e-6 to 2.1e-5 |
+| Float32 splits vs Float32 unsplit (reported) | 3.1e-5 to 3.5e-5 | 5.1e-5 to 6.4e-5 |
+
+Chunking is exact to rounding in Float64, and in Float32 the chunked sums are
+closer to the truth than the existing single-pass moments (shorter sums). The
+first run (`$RES/t5`, `logs/t5.log`, exit 1) judged Float32 splits against the
+Float32 unsplit moments with a fixed 1e-5, the T1 draft value; it failed only
+because that reference itself is 3e-5 to 5e-5 off. The rule is now that Float32
+splits are no further from the Float64 truth than the Float32 unsplit moments
+(`t5_float32_max_ratio_to_unsplit = 1.0`); the rerun is `$RES/t5_r2`.
