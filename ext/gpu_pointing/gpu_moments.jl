@@ -19,8 +19,15 @@ function RawMomentState(plan::ScanMomentPlan{T},pixels::UnitRange{Int}) where T
     isempty(pixels) && throw(ArgumentError("empty pixel block"))
     first(pixels)>=1 || throw(ArgumentError("pixels must be 1-based"))
     p=length(pixels)
-    return RawMomentState(plan,pixels,CUDA.zeros(Complex{T},2,plan.beta_order,2plan.kappa+1,2plan.nmax+1,p),
-                          CUDA.zeros(Int64,p),CUDA.zeros(ComplexF64,p),CUDA.zeros(ComplexF64,p),CUDA.device(),false)
+    owned=CuArray[]
+    own(a)=(push!(owned,a);a)
+    try
+        sums=own(CUDA.zeros(Complex{T},2,plan.beta_order,2plan.kappa+1,2plan.nmax+1,p))
+        hits=own(CUDA.zeros(Int64,p));psi2=own(CUDA.zeros(ComplexF64,p));psi4=own(CUDA.zeros(ComplexF64,p))
+        return RawMomentState(plan,pixels,sums,hits,psi2,psi4,CUDA.device(),false)
+    catch
+        CUDA.synchronize();foreach(CUDA.unsafe_free!,owned);rethrow()
+    end
 end
 
 function free!(state::RawMomentState)

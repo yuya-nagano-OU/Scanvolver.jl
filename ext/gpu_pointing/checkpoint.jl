@@ -1,0 +1,94 @@
+module PointingCheckpoints
+using HDF5,SHA,TOML,Scanvolver
+export open_checkpoint,close_checkpoint!,commit_block!,run_fingerprint
+
+"Hash actual input bytes and numerical source, independent of file timestamps."
+function run_fingerprint(cfg,input_dir,blocks,settings)
+    hashes=Dict{String,Any}()
+    for name in ("sky_alm.h5","beam_alm.h5")
+        hashes[name]=open(io->bytes2hex(sha256(io)),joinpath(input_dir,name))
+    end
+    source=Dict{String,String}()
+    for dir in ("src","ext")
+        for (base,_,files) in walkdir(joinpath(pkgdir(Scanvolver),dir))
+            for file in files
+                endswith(file,".jl") || continue
+                path=joinpath(base,file)
+                source[relpath(path,pkgdir(Scanvolver))]=bytes2hex(sha256(read(path)))
+            end
+        end
+    end
+    block_array=[[b.first_ring,b.last_ring,b.first_pixel,b.last_pixel] for b in blocks]
+    provenance=Dict("config"=>cfg,"inputs_sha256"=>hashes,"source_sha256"=>source,
+                    "blocks"=>block_array,"settings"=>settings,"julia_version"=>string(VERSION))
+    description=sprint(io->TOML.print(io,provenance;sorted=true))
+    return bytes2hex(sha256(description)),description
+end
+
+struct CheckpointWriter{D}
+    file::HDF5.File
+    ds::D
+    state::HDF5.Dataset
+    done::HDF5.Dataset
+    hits::HDF5.Dataset
+    valid::HDF5.Dataset
+end
+function open_checkpoint(path,npix,ndet,nsky,blocks,fingerprint,provenance;resume=false)
+    present=ispath(path)
+    present && !resume && throw(ArgumentError("output already exists; explicit resume is required"))
+    !present && resume && throw(ArgumentError("cannot resume missing output"))
+    file=h5open(path,present ? "r+" : "w");handles=HDF5.Dataset[]
+    keep(d)=(push!(handles,d);d)
+    try
+        attrs=HDF5.attributes(file)
+        layout=permutedims(reduce(hcat,([b.first_ring,b.last_ring,b.first_pixel,b.last_pixel] for b in blocks)))
+        if present
+            haskey(attrs,"run_fingerprint") && read(attrs["run_fingerprint"])==fingerprint ||
+                throw(ArgumentError("resume input, configuration, source or block plan does not match"))
+            haskey(file,"pixel_blocks") && read(file["pixel_blocks"])==layout || throw(ArgumentError("resume pixel block layout differs"))
+        else
+            attrs["schema"]="Scanvolver.pointing_combined_hdf5.v1"
+            attrs["run_fingerprint"]=fingerprint;attrs["provenance_toml"]=provenance
+            attrs["run_state_codes"]="0=running,1=complete,2=failed,3=partial"
+            attrs["map_julia_axes"]="pixel,stokes,sky";attrs["map_disk_axes"]="sky,stokes,pixel"
+            file["pixel_blocks"]=layout
+            file["run_state"]=UInt8[0]
+            file["block_completed"]=zeros(UInt8,length(blocks))
+            file["block_selected_hits"]=zeros(Int64,length(blocks))
+            file["block_valid_pixels"]=zeros(Int64,length(blocks))
+        end
+        dataset(name,T,dims;kwargs...)=keep(present ? file[name] : create_dataset(file,name,T,dims;kwargs...))
+        ds=(map=dataset("map",Float64,(npix,3,nsky);chunk=(min(1024,npix),3,min(nsky,8)),fill_value=NaN),
+            hits=dataset("hits",Int64,(npix,ndet);chunk=(min(1024,npix),1)),
+            det_psi2=dataset("detector_psi2_sum",ComplexF64,(npix,ndet);chunk=(min(1024,npix),1)),
+            det_psi4=dataset("detector_psi4_sum",ComplexF64,(npix,ndet);chunk=(min(1024,npix),1)),
+            rhs=dataset("weighted_rhs",ComplexF64,(npix,2,nsky);chunk=(min(1024,npix),2,min(nsky,8))),
+            weight=dataset("weight_sum",Float64,(npix,);chunk=(min(1024,npix),)),
+            h2=dataset("h2",ComplexF64,(npix,);chunk=(min(1024,npix),)),
+            h4=dataset("h4",ComplexF64,(npix,);chunk=(min(1024,npix),)),
+            ic=dataset("inverse_condition",Float64,(npix,);chunk=(min(1024,npix),)))
+        expected=((npix,3,nsky),(npix,ndet),(npix,ndet),(npix,ndet),(npix,2,nsky),(npix,),(npix,),(npix,),(npix,))
+        all(size(d)==shape for (d,shape) in zip(values(ds),expected)) || throw(DimensionMismatch("invalid checkpoint dataset shape"))
+        state=keep(file["run_state"]);done=keep(file["block_completed"])
+        hits=keep(file["block_selected_hits"]);valid=keep(file["block_valid_pixels"])
+        length(done)==length(hits)==length(valid)==length(blocks) || throw(DimensionMismatch("invalid checkpoint block records"))
+        all(in((0,1)),read(done)) || throw(ArgumentError("invalid block completion code"))
+        return CheckpointWriter(file,ds,state,done,hits,valid)
+    catch
+        foreach(close,handles);close(file);rethrow()
+    end
+end
+
+"Commit only after all maps and statistics in this block have reached HDF5."
+function commit_block!(writer,index,hits,valid)
+    writer.hits[index]=hits;writer.valid[index]=valid
+    HDF5.flush(writer.file)
+    writer.done[index]=UInt8(1)
+    HDF5.flush(writer.file)
+end
+function close_checkpoint!(writer)
+    foreach(close,values(writer.ds))
+    foreach(close,(writer.state,writer.done,writer.hits,writer.valid))
+    close(writer.file)
+end
+end

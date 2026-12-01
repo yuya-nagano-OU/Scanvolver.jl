@@ -1,0 +1,46 @@
+"""
+    read_pointing_hdf5(path; pixels=:, skies=:, require_complete=true)
+
+Read an on-the-fly combined-map output, optionally using bounded contiguous
+pixel/sky ranges. A complete read requires both a successful run marker and all
+pixel-block commit markers. With `require_complete=false`, uncommitted pixels
+are marked by `committed_pixels=false`, maps are NaN and sufficient statistics
+are zero, even if an interrupted writer left values in those slots.
+
+Returns a named tuple with map, raw sufficient statistics, block completion and
+provenance. Julia map axes are `(pixel, stokes, sky)`. This reader needs no Falcons.
+"""
+function read_pointing_hdf5(path::AbstractString;pixels=Colon(),skies=Colon(),require_complete::Bool=true)
+    h5open(path,"r") do file
+        attrs=attributes(file)
+        haskey(attrs,"schema") && read(attrs["schema"])=="Scanvolver.pointing_combined_hdf5.v1" ||
+            throw(ArgumentError("not a supported on-the-fly combined-map output"))
+        state=only(read(file["run_state"]));done=read(file["block_completed"])
+        state in (0,1,2,3) && all(in((0,1)),done) || throw(ArgumentError("invalid completion code"))
+        require_complete && !(state==1 && all(==(1),done)) &&
+            throw(ArgumentError("pointing output is failed, partial or uncommitted"))
+        npix,_,nsky=size(file["map"])
+        for (selection,n,label) in ((pixels,npix,"pixels"),(skies,nsky,"skies"))
+            selection isa Colon && continue
+            selection isa AbstractUnitRange{<:Integer} && !isempty(selection) && 1<=first(selection)<=last(selection)<=n ||
+                throw(ArgumentError("$label must be : or a nonempty contiguous in-bounds range"))
+        end
+        pr=pixels isa Colon ? (1:npix) : pixels
+        committed=falses(length(pr));blocks=read(file["pixel_blocks"])
+        size(blocks)==(length(done),4) || throw(DimensionMismatch("invalid pixel block layout"))
+        for i in eachindex(done)
+            done[i]==1 || continue
+            lo=max(first(pr),blocks[i,3]);hi=min(last(pr),blocks[i,4])
+            lo<=hi && (committed[(lo-first(pr)+1):(hi-first(pr)+1)].=true)
+        end
+        m=file["map"][pixels,:,skies];rhs=file["weighted_rhs"][pixels,:,skies]
+        hits=file["hits"][pixels,:];p2=file["detector_psi2_sum"][pixels,:];p4=file["detector_psi4_sum"][pixels,:]
+        weight=file["weight_sum"][pixels];h2=file["h2"][pixels];h4=file["h4"][pixels];ic=file["inverse_condition"][pixels]
+        bad=.!committed
+        m[bad,:,:].=NaN;rhs[bad,:,:].=0;hits[bad,:].=0;p2[bad,:].=0;p4[bad,:].=0
+        weight[bad].=0;h2[bad].=0;h4[bad].=0;ic[bad].=0
+        return (;map=m,weighted_rhs=rhs,hits,detector_psi2_sum=p2,detector_psi4_sum=p4,weight_sum=weight,h2,h4,inverse_condition=ic,
+                committed_pixels=committed,block_completed=done,run_state=state,
+                provenance=read(attrs["provenance_toml"]),fingerprint=read(attrs["run_fingerprint"]))
+    end
+end

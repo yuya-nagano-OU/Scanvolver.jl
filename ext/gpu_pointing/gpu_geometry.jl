@@ -21,7 +21,15 @@ function PixelGrid(nside::Integer)
     for pixel in 1:npix
         theta[pixel], phi[pixel] = pix2angRing(resolution, pixel)
     end
-    return PixelGrid(resolution, CuArray(theta), CuArray(phi), CUDA.device(), false)
+    device_theta=nothing
+    try
+        device_theta=CuArray(theta)
+        device_phi=CuArray(phi)
+        return PixelGrid(resolution,device_theta,device_phi,CUDA.device(),false)
+    catch
+        device_theta===nothing || CUDA.unsafe_free!(device_theta)
+        rethrow()
+    end
 end
 
 function close!(grid::PixelGrid)
