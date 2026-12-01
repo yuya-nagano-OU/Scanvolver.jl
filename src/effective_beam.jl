@@ -490,6 +490,7 @@ function apply_beams_gemm_gpu(
         beta = zero(Complex{T})
         for scan_weight in 1:2
             gemm_output = nothing
+            kernel_view = nothing
             try
                 gemm_output = CUDA.zeros(
                     Complex{T},
@@ -528,6 +529,9 @@ function apply_beams_gemm_gpu(
                     CUDA.synchronize()
                     CUDA.unsafe_free!(gemm_output)
                 end
+                # Contiguous CuArray views own an additional data reference.
+                # Release it now rather than retaining the full kernel until GC.
+                kernel_view isa CuArray && CUDA.unsafe_free!(kernel_view)
             end
         end
         succeeded = true
