@@ -4616,3 +4616,5 @@ end
 end
 
 include("test_hwp_patanchon.jl")
+
+include("test_pointing_hdf5.jl")
