@@ -1,0 +1,93 @@
+# Multi-detector small case (task T1 of the multi-detector work memo).
+# Single source of truth for every script in this directory.
+# Conventions follow litebird_sim end to end: (theta, phi, psi) exactly as
+# Falcons/litebird_sim `get_pointings` return them, beams from
+# litebird_sim `gauss_beam_to_alm`, alms in healpy packing with rows (T, E, B).
+
+case_id = "multidet_small_case_v1"
+created = "2026-12-01"
+
+[harmonics]
+nside = 32
+lmax = 64
+bnmax = 4                 # beams are generated with mmax = bnmax, so nothing is truncated later
+coordinates = "Ecliptic"  # skies are defined directly in the pointing frame; no rotation anywhere
+
+[sky]
+count = 2
+seeds = [20261201, 20261202]
+lmin = 2
+# C_l^TT = tt_amplitude * (l_knee / (l + l_knee))^2 for l >= lmin, zero below.
+tt_amplitude = 1000.0
+l_knee = 10.0
+ee_over_tt = 0.1
+bb_over_tt = 0.03
+te_correlation = 0.5      # C_l^TE = te_correlation * sqrt(C_l^TT C_l^EE); EB = TB = 0
+
+[scan]
+preset = "LiteBIRD"       # Falcons satellite_preset: 45 deg, 50 deg, 192.348 min, 20 min
+mode = "exact"            # analytic attitude, no delta_time_s
+sampling_rate_hz = 1.0
+# Spans are staggered (A days 0-60, B days 20-90) so that both detectors also have
+# well-conditioned pixels of their own; 7 days left 95% of single-detector pixels
+# below rcond (explore/explore_conditioning.jl in the results directory).
+hwp = "none"
+output_coordinates = "Ecliptic"
+
+[crosscheck]
+# Falcons interpolated mode vs litebird_sim with the same attitude step, first day only.
+delta_time_s = 60.0
+duration_s = 86400.0
+
+# Detector frame: beam along +z, polarisation reference along +x (Falcons/litebird_sim).
+# Placement: detector_quat(focal_theta, focal_phi; psi = orientation).
+# pol_angle_rad stays 0 so no code adds a separate polarisation angle;
+# the two detectors differ in polarisation direction through `orientation_deg`.
+[[detector]]
+name = "A"
+focal_theta_deg = 4.0
+focal_phi_deg = 0.0
+orientation_deg = 0.0
+pol_angle_rad = 0.0
+start_time_s = 0.0
+duration_s = 5184000.0    # days 0-60
+weight = 1.0
+fwhm_deg = 5.0            # geometric mean of the major and minor FWHM
+ellipticity = 1.3
+psi_ell_deg = 17.0        # major axis relative to the beam x axis
+psi_pol_deg = 0.0
+
+[[detector]]
+name = "B"
+focal_theta_deg = 8.0
+focal_phi_deg = 135.0
+orientation_deg = 60.0
+pol_angle_rad = 0.0
+start_time_s = 1728000.0  # day 20
+duration_s = 6048000.0    # days 20-90
+weight = 2.5
+fwhm_deg = 5.0
+ellipticity = 1.3
+psi_ell_deg = 63.0
+psi_pol_deg = 0.0
+
+[convolution]
+kappa = 8                 # T2b also runs (kappa + 4, beta_order + 4) to estimate truncation
+beta_order = 8
+precision = "Float64"
+rcond = 1e-2              # Scanvolver default; 1/cond(M) <= rcond -> unseen
+
+[tolerance]
+# T2a: E_sum path vs per-detector (b_p, M_p) summed then solved. Same algorithm, so rounding only.
+t2a_max_abs_over_max = 1e-10        # max |dm| / max |m_ref|, per Stokes, pixels valid in both
+t2a_mask_rcond_band = 1e-8          # masks must match except where |1/cond - rcond| < this
+# T2b: Scanvolver vs litebird_sim/ducc0 TOD + independent weighted binning.
+t2b_reference_epsilon = 1e-10       # ducc0 epsilon, single_precision = false
+t2b_truncation_factor = 3.0         # |dm| <= factor * |m(kappa,beta) - m(kappa+4,beta+4)| + floor
+t2b_floor_over_max = 1e-8
+# T4: GPU-generated geometry vs CPU path on the same pointing route.
+t4_angle_abs_rad = 1e-12            # alpha, beta, gamma (Float64); alpha+gamma only where sy < eps
+t4_boundary_margin_rad = 1e-12      # pixel membership may differ only this close to a boundary
+# T5: moments accumulated over different time-chunk splits.
+t5_moment_rel_float64 = 1e-12
+t5_moment_rel_float32 = 1e-5
