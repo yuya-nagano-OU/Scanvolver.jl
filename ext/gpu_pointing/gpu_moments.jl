@@ -13,9 +13,13 @@ mutable struct RawMomentState{T}
     psi4::CuVector{ComplexF64}
     device::CUDA.CuDevice
     closed::Bool
+    hwp_mode::Int8
+    demodulate_hwp::Bool
 end
 
-function RawMomentState(plan::ScanMomentPlan{T},pixels::UnitRange{Int}) where T
+function RawMomentState(plan::ScanMomentPlan{T},pixels::UnitRange{Int};hwp_mode::Symbol=:constant,demodulate_hwp::Bool=false) where T
+    hwp_mode in SV._HWP_MODES || throw(ArgumentError("unknown HWP moment mode"))
+    mode=Int8(findfirst(==(hwp_mode),SV._HWP_MODES))
     isempty(pixels) && throw(ArgumentError("empty pixel block"))
     first(pixels)>=1 || throw(ArgumentError("pixels must be 1-based"))
     p=length(pixels)
@@ -24,7 +28,7 @@ function RawMomentState(plan::ScanMomentPlan{T},pixels::UnitRange{Int}) where T
     try
         sums=own(CUDA.zeros(Complex{T},2,plan.beta_order,2plan.kappa+1,2plan.nmax+1,p))
         hits=own(CUDA.zeros(Int64,p));psi2=own(CUDA.zeros(ComplexF64,p));psi4=own(CUDA.zeros(ComplexF64,p))
-        return RawMomentState(plan,pixels,sums,hits,psi2,psi4,CUDA.device(),false)
+        return RawMomentState(plan,pixels,sums,hits,psi2,psi4,CUDA.device(),false,mode,demodulate_hwp)
     catch
         CUDA.synchronize();foreach(CUDA.unsafe_free!,owned);rethrow()
     end
@@ -69,14 +73,19 @@ function offsets_kernel!(offsets,cursor,counts)
     return nothing
 end
 
-function pack_kernel!(alpha,beta,gamma,psi,cursor,pixels,a,b,g,s,first_pixel)
+function pack_kernel!(alpha,beta,gamma,psi,modulation,cursor,pixels,a,b,g,s,eta,mode,demodulate,first_pixel)
     i=(blockIdx().x-1)*blockDim().x+threadIdx().x
     stride=gridDim().x*blockDim().x
     while i<=length(pixels)
         p=pixels[i]-first_pixel+1
         if 1<=p<=length(cursor)
             dest=CUDA.atomic_add!(pointer(cursor,p),Int32(1))
-            alpha[dest]=a[i];beta[dest]=b[i];gamma[dest]=g[i];psi[dest]=s[i]
+            alpha[dest]=a[i];beta[dest]=b[i];gamma[dest]=g[i]
+            psi[dest]=s[i]+(eta===nothing ? 0.0 : demodulate ? 2eta[i] : 0.0)
+            if modulation!==nothing
+                x=eta[i]
+                modulation[dest]=mode==1 ? 1.0 : mode==2 ? cos(2x) : mode==3 ? sin(2x) : mode==4 ? cos(4x) : sin(4x)
+            end
         end
         i+=stride
     end
@@ -112,7 +121,7 @@ function raw_rhs_kernel!(rhs,phase_n,chebyshev,psi2,offsets,beta_index,spin,max_
     return nothing
 end
 
-function direct_kernel!(sums,a,b,g,psi,offsets,r_count,q_count,n_count,kappa,nmax,beta_max,p_count)
+function direct_kernel!(sums,a,b,g,psi,modulation,offsets,r_count,q_count,n_count,kappa,nmax,beta_max,p_count)
     i=(blockIdx().x-1)*blockDim().x+threadIdx().x
     total=r_count*q_count*n_count*p_count
     if i<=total
@@ -123,7 +132,7 @@ function direct_kernel!(sums,a,b,g,psi,offsets,r_count,q_count,n_count,kappa,nma
             x=clamp(2b[k]/beta_max-one(beta_max),-one(beta_max),one(beta_max))
             c=SV._scan_moment_chebyshev_value(Int32(r-1),x)
             angle=q*a[k]+n*(a[k]+g[k])
-            term=c*Complex{typeof(beta_max)}(cos(angle),sin(angle))
+            term=c*Complex{typeof(beta_max)}(cos(angle),sin(angle))*SV._sample_modulation(modulation,k,typeof(beta_max))
             s0+=term;s2+=term*Complex{typeof(beta_max)}(cos(2psi[k]),sin(2psi[k]))
         end
         sums[1,r,qi,ni,p]+=s0;sums[2,r,qi,ni,p]+=s2
@@ -150,6 +159,11 @@ function add_chunk!(state::RawMomentState{T},chunk;method=:auto,workspace_limit=
     state.closed && throw(ArgumentError("moment state is closed"))
     CUDA.device()==state.device || throw(ArgumentError("wrong CUDA device"))
     method in (:auto,:gemm,:direct) || throw(ArgumentError("unknown moment method"))
+    eta=hasproperty(chunk,:eta) ? chunk.eta : nothing
+    if state.demodulate_hwp || state.hwp_mode!=1
+        eta===nothing && throw(ArgumentError("HWP moment requires device eta angles"))
+        all(isfinite,eta) || throw(ArgumentError("HWP angles must be finite"))
+    end
     n=length(chunk.pixel);p=length(state.pixels)
     0<n<typemax(Int32) || throw(ArgumentError("chunk size outside Int32 range"))
     all(length(v)==n for v in values(chunk)) || throw(DimensionMismatch("geometry arrays differ"))
@@ -164,8 +178,9 @@ function add_chunk!(state::RawMomentState{T},chunk;method=:auto,workspace_limit=
         selected=Int(sum(counts))
         alpha=allocate(CuArray{T}(undef,selected));beta=allocate(CuArray{T}(undef,selected))
         gamma=allocate(CuArray{T}(undef,selected));psi=allocate(CuArray{Float64}(undef,selected))
-        @cuda threads=256 blocks=min(cld(n,256),65535) pack_kernel!(alpha,beta,gamma,psi,cursor,
-            chunk.pixel,chunk.alpha,chunk.beta,chunk.gamma,chunk.psi,first(state.pixels))
+        modulation=state.hwp_mode==1 ? nothing : allocate(CuArray{T}(undef,selected))
+        @cuda threads=256 blocks=min(cld(n,256),65535) pack_kernel!(alpha,beta,gamma,psi,modulation,cursor,
+            chunk.pixel,chunk.alpha,chunk.beta,chunk.gamma,chunk.psi,eta,state.hwp_mode,state.demodulate_hwp,first(state.pixels))
         plan=state.plan;q=2plan.kappa+1;nc=2plan.nmax+1;r=plan.beta_order
         required=workspace_bytes(plan,max_hits,p)
         chosen=method==:auto ? (required<=workspace_limit ? :gemm : :direct) : method
@@ -173,7 +188,7 @@ function add_chunk!(state::RawMomentState{T},chunk;method=:auto,workspace_limit=
         # Stats are committed only after memory preflight has succeeded.
         if chosen==:direct
             total=r*q*nc*p
-            @cuda threads=256 blocks=cld(total,256) direct_kernel!(state.sums,alpha,beta,gamma,psi,offsets,
+            @cuda threads=256 blocks=cld(total,256) direct_kernel!(state.sums,alpha,beta,gamma,psi,modulation,offsets,
                 r,q,nc,plan.kappa,plan.nmax,plan.beta_max,p)
         else
             max(q*max_hits*p,nc*max_hits*p,r*max_hits*p)<typemax(Int32) || throw(ArgumentError("GEMM dimensions exceed Int32"))
@@ -183,7 +198,7 @@ function add_chunk!(state::RawMomentState{T},chunk;method=:auto,workspace_limit=
             rhs=allocate(CUDA.zeros(Complex{T},max_hits,nc,p));product=allocate(CUDA.zeros(Complex{T},q,nc,p))
             @cuda threads=256 blocks=cld(q*max_hits*p,256) SV._scan_moment_phase_q_kernel!(phase_q,alpha,offsets,Int32(q),Int32(plan.kappa),Int32(max_hits),Int32(p))
             @cuda threads=256 blocks=cld(nc*max_hits*p,256) SV._scan_moment_phase_n_kernel!(phase_n,alpha,gamma,offsets,Int32(nc),Int32(plan.nmax),Int32(max_hits),Int32(p))
-            @cuda threads=256 blocks=cld(max_hits*p,256) SV._scan_moment_chebyshev_psi_kernel!(cheb,psi2,beta,psi,nothing,offsets,Int32(r),plan.beta_max,Int32(max_hits),Int32(p))
+            @cuda threads=256 blocks=cld(max_hits*p,256) SV._scan_moment_chebyshev_psi_kernel!(cheb,psi2,beta,psi,modulation,offsets,Int32(r),plan.beta_max,Int32(max_hits),Int32(p))
             for spin in 1:2, mode in 1:r
                 @cuda threads=256 blocks=cld(nc*max_hits*p,256) raw_rhs_kernel!(rhs,phase_n,cheb,psi2,offsets,mode,spin,max_hits,nc,p)
                 CUDA.CUBLAS.gemm_strided_batched!('N','N',one(Complex{T}),phase_q,rhs,zero(Complex{T}),product)

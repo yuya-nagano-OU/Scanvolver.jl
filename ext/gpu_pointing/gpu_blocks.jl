@@ -44,11 +44,10 @@ function geometry_blocks(plan,grid,ids::AbstractVector{<:Integer},block_size::In
     tail=last(ids)==cld(plan.nsamples,block_size) ? cld(plan.nsamples,block_size)*block_size-plan.nsamples : 0
     n=length(ids)*block_size-tail
     n<=plan.max_chunk_samples || throw(ArgumentError("block batch exceeds chunk capacity"))
-    d_ids=CuArray(Int32.(ids))
-    out=(pixel=CuArray{Int}(undef,n),psi=CuArray{Float64}(undef,n),alpha=CuArray{Float64}(undef,n),
-         beta=CuArray{Float64}(undef,n),gamma=CuArray{Float64}(undef,n))
-    bad=CUDA.zeros(Int32,1)
+    d_ids=out=bad=nothing
     try
+        d_ids=CuArray(Int32.(ids))
+        out,bad=GPUPointingGeometry.allocate_geometry(n,plan.host.has_hwp)
         source=SparseBlocks(CUDA.cudaconvert(d_ids),Int(block_size))
         # Exact and analytic interpolation modes borrow the same resident plan.
         # Interpolation anchors are evaluated on device for each sample pair.
@@ -56,16 +55,18 @@ function geometry_blocks(plan,grid,ids::AbstractVector{<:Integer},block_size::In
             GC.@preserve d_ids begin
                 @cuda threads=256 blocks=min(cld(n,256),65535) GPUPointingGeometry.geometry_kernel!(
                     out.pixel,out.psi,out.alpha,out.beta,out.gamma,bad,data,grid.theta,grid.phi,
-                    grid.resolution,source,detector,n)
+                    grid.resolution,source,detector,n,hasproperty(out,:eta) ? out.eta : nothing)
                 CUDA.synchronize()
             end
         end
         Array(bad)[1]==0 || error("nonfinite generated pointing")
         return out
     catch
-        free_chunk!(out);rethrow()
+        out===nothing || free_chunk!(out);rethrow()
     finally
-        CUDA.synchronize();CUDA.unsafe_free!(d_ids);CUDA.unsafe_free!(bad)
+        CUDA.synchronize()
+        d_ids===nothing || CUDA.unsafe_free!(d_ids)
+        bad===nothing || CUDA.unsafe_free!(bad)
     end
 end
 
