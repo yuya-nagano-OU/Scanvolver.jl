@@ -133,7 +133,8 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     band_limit>=0 || throw(ArgumentError("band_limit must be nonnegative"))
     previous=CUDA.device();CUDA.device!(device)
     h,c=cfg["harmonics"],cfg["convolution"];dets=cfg["detector"];ndet=length(dets)
-    c["precision"]=="Float64" || throw(ArgumentError("this reference pipeline is explicitly Float64"))
+    T=c["precision"]=="Float64" ? Float64 : c["precision"]=="Float32" ? Float32 :
+        throw(ArgumentError("precision must be Float32 or Float64"))
     isfinite(c["rcond"]) && 0<=c["rcond"]<1 || throw(ArgumentError("invalid reciprocal-condition threshold"))
     weights=Float64[d["weight"] for d in dets]
     all(w->isfinite(w)&&w>0,weights) || throw(ArgumentError("detector weights must be positive and finite"))
@@ -145,13 +146,13 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     cp=ConvolutionParams(nside_output=h["nside"],lstart=0,lstop=h["lmax"],lmax=h["lmax"],numofsky=batch_size,numofbeam=1,bnmax=h["bnmax"],κ=c["kappa"])
     beam_indices=Int[get(det,"beam_index",d) for (d,det) in enumerate(dets)]
     all(i->1<=i<=size(raw_blm,3),beam_indices) || throw(ArgumentError("invalid beam index"))
-    beam_cache=Dict(i=>prepare_blm(cp,[permutedims(raw_blm[:,:,i],(2,1))];precision=Float64) for i in unique(beam_indices))
+    beam_cache=Dict(i=>prepare_blm(cp,[permutedims(raw_blm[:,:,i],(2,1))];precision=T) for i in unique(beam_indices))
     blms=[beam_cache[i] for i in beam_indices]
-    mp=automatic_scan_plan(cp;beta_order=c["beta_order"],precision=Float64)
-    available_budget=floor(Int,0.8*CUDA.free_memory())
+    mp=automatic_scan_plan(cp;beta_order=c["beta_order"],precision=T)
+    available_budget=floor(Int,0.8*SV._available_device_bytes())
     device_budget_bytes=device_budget_bytes>0 ? min(device_budget_bytes,available_budget) : available_budget
     work=plan_pixel_blocks(cp,mp;band_rings,max_pixels,budget_bytes=device_budget_bytes,
-                           chunk_capacity,l_tile,workspace_limit)
+                           chunk_capacity,l_tile,workspace_limit,precision=T)
     l_tile=work.l_tile
     selected_indices=block_indices===nothing ? collect(eachindex(work.blocks)) : Int.(collect(block_indices))
     allunique(selected_indices) && all(i->1<=i<=length(work.blocks),selected_indices) ||
@@ -170,13 +171,14 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     run_state[1]=UInt8(0)
     table=build_wigner_chebyshev_table_cpu(cp,mp)
     device_table=upload_wigner_table_gpu(table)
-    rd=ringd_context(cp;precision=Float64)
+    rd=ringd_context(cp;precision=T)
     context=(device=device,table=device_table,ringd=rd)
     grid=PixelGrid(h["nside"])
     npix=12h["nside"]^2
     if !resume
     HDF5.attributes(file)["input_pointing_cache_required"]=false
-    HDF5.attributes(file)["precision"]="Float64"
+    HDF5.attributes(file)["precision"]=string(T)
+    HDF5.attributes(file)["statistics_precision"]="Float64"
     HDF5.attributes(file)["sky_batch_size"]=batch_size
     HDF5.attributes(file)["detector_weights"]=weights
     HDF5.attributes(file)["detectors"]=join([d["name"] for d in dets],",")
@@ -228,7 +230,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
             owned=CuArray[]
             own(a)=(push!(owned,a);a)
             try
-                e_sum=own(CUDA.zeros(ComplexF64,all_terms,1,pcount,2))
+                e_sum=own(CUDA.zeros(Complex{T},all_terms,1,pcount,2))
                 w_sum=own(CUDA.zeros(Float64,pcount));h2_sum=own(CUDA.zeros(ComplexF64,pcount));h4_sum=own(CUDA.zeros(ComplexF64,pcount))
                 footprint["max_pixel_block"]=max(footprint["max_pixel_block"],pcount)
                 footprint["max_operator_sum_bytes"]=max(footprint["max_operator_sum_bytes"],sizeof(e_sum))
@@ -265,7 +267,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                         end
                         hits=Array(state.hits);ds.hits[pixels,d]=hits
                         ds.det_psi2[pixels,d]=Array(state.psi2);ds.det_psi4[pixels,d]=Array(state.psi4)
-                        @assert maximum(abs.(Array(state.sums[1,1,mp.kappa+1,mp.nmax+1,:]).-hits))==0
+                        @assert Array(state.sums[1,1,mp.kappa+1,mp.nmax+1,:])==Complex{T}.(hits)
                         w_sum .+= weights[d].*state.hits;h2_sum .+=weights[d].*state.psi2;h4_sum .+=weights[d].*state.psi4
                         elapsed=@elapsed begin
                           for lf in cp.lstart:l_tile:cp.lstop
@@ -300,7 +302,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                 elapsed=@elapsed for sky_indices in sky_batches(bank,batch_size)
                     sky_cp=ConvolutionParams(cp;numofsky=length(sky_indices))
                     input_elapsed=@elapsed begin
-                        prepared=load_sky_batch(bank,sky_cp,sky_indices;precision=Float64)
+                        prepared=load_sky_batch(bank,sky_cp,sky_indices;precision=T)
                         device_alm=upload_alm_gpu(prepared)
                         CUDA.synchronize()
                     end
@@ -318,7 +320,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                     fft_cache=SV._SkyRingFFTPlanCache()
                     try
                         active=ActiveRingPixels(Int32.(collect(positions)),geo.pixel_count)
-                        acc=CUDA.zeros(ComplexF64,length(sky_indices),1,length(destination),2)
+                        acc=CUDA.zeros(Complex{T},length(sky_indices),1,length(destination),2)
                         ringd=ringd_blocks_recursion_gpu!(context.ringd,cp,geo.theta)
                         for lf in cp.lstart:l_tile:cp.lstop
                             ll=min(lf+l_tile-1,cp.lstop)
@@ -375,6 +377,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                      "footprint_payload_bytes"=>footprint,"band_rings"=>band_rings,"coverage_block"=>coverage_block,
                      "selection"=>String(selection),"num_skies"=>nsky,"sky_batch_size"=>batch_size,"chunk_capacity"=>chunk_capacity,"l_tile"=>l_tile,
                      "detector_order"=>detector_order,"valid_pixels"=>valid_pixels,"bands"=>band_records,
+                     "precision"=>string(T),"statistics_precision"=>"Float64","beta_max"=>Float64(mp.beta_max),
                      "run_fingerprint"=>fingerprint,"resumed_blocks"=>resumed_blocks,
                      "completed_blocks"=>count(==(1),done),"planned_blocks"=>length(work.blocks),
                      "planned_max_pixels"=>work.max_pixels,"estimated_peak_bytes"=>work.estimated_peak_bytes,
