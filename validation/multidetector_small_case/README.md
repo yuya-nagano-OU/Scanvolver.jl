@@ -347,3 +347,79 @@ Grouped and ungrouped differ by 2.5e-14; grouping halves the operator builds
 (144 -> 72 without HWP). The probe stopped with "pixel block 4 detector 2 missed
 samples: actual=1254240, expected=1254272"; both configs without an origin were
 rejected.
+
+### `review_gpu_p3/`: review of the P3 crash fixes, Codex commit `eca264a` (2026-12-02)
+
+Code under test: `/home/penzias/scanvolver_gpu_p3_checks_20261202`, branch
+`codex/gpu-p3-resilience-checks-20261202`, and `a85e866` for the behaviour before the
+fix. The scripts ran from `$RES/review_p3/scripts/`, where these files were copied.
+Output in `$RES/review_p3`, logs (with the commits under test) in `$RES/review_p3/logs/`.
+Every kill is SIGKILL.
+
+- Pipeline (`run_kill.sh CODE_WORKTREE DEVICE NAME`): `kill_driver.py` runs `kill_run.jl`
+  on the T1 case with an ideal HWP (kappa / beta_order 8/8, 8 blocks). One uninterrupted
+  reference, then for each delay 0.05 / 0.15 / 0.4 / 0.8 s after the second committed
+  block: a killed run, a read with `read_pointing_hdf5`, a `resume=true` run, and a
+  comparison with the reference. Writes `$RES/review_p3/NAME/kill_results.json`.
+- Synthetic checkpoint at production size, CPU and HDF5 only: nside 512 (3,145,728
+  pixels), 32 detectors, 4 skies, 2048-pixel blocks (1,536 blocks). Dataset names,
+  shapes, chunks, fill values and commit order follow `open_checkpoint` /
+  `commit_block!`; each block gets known values.
+  - `run_stress.sh` (`stress_writer.jl`, `stress_check.jl`, `stress_driver.py`): variant
+    `rewrite` rewrites the vlen `detector_hwp_modes` in every block as `a85e866` does;
+    `once` writes them at creation as `eca264a` does. Each trial resumes the same file
+    and is killed at a random 0.05-3 s after its first commit; the check compares the
+    committed blocks by slice. `stress_driver.py` was changed between the two stages so
+    that a completed file is replaced; the `rewrite` stage never completed a file.
+  - `run_stress2.sh VARIANT TRIALS SEED` (`stress_writer2.jl`, `stress_check2.jl`,
+    `stress_driver2.py`): `once`, and `early` = `once` with every chunked dataset
+    created with `alloc_time = :early`. The check also reads every dataset whole, as
+    `read_pointing_hdf5` does; a writer that cannot write at all is counted against
+    the previous kill. The optional `KILL_AT` of `stress_writer2.jl` was added after
+    these runs; without it the writer is unchanged.
+  - `run_alloc_probe.sh`: for `once` and `early`, the writer kills itself between writes
+    (start of block 1, after detector 16 of block 301, after detector 32 of block 601,
+    start of block 901), the file is checked, `chunk_state.jl` records the chunk count,
+    a hash of the chunk addresses and the file size, and the next step resumes; the last
+    step runs to completion. `alloc_cost.jl` times the creation of both layouts.
+
+```bash
+mkdir -p $RES/review_p3/scripts $RES/review_p3/logs
+cp $D/review_gpu_p3/* $RES/review_p3/scripts/
+cd $RES/review_p3
+scripts/run_kill.sh /home/penzias/scanvolver_gpu_p2_20261202 0 kill_a85e866 > logs/kill_a85e866.log 2>&1
+scripts/run_kill.sh /home/penzias/scanvolver_gpu_p3_checks_20261202 0 kill_eca264a > logs/kill_eca264a.log 2>&1
+scripts/run_stress.sh > logs/stress.log 2>&1
+scripts/run_stress2.sh once 40 3 > logs/stress2_once.log 2>&1
+scripts/run_stress2.sh early 40 4 > logs/stress2_early.log 2>&1
+scripts/run_alloc_probe.sh > logs/alloc_probe.log 2>&1
+```
+
+Pipeline, max over skies and Stokes of max|dm| / max|m_ref| after resuming:
+
+| kill after | `a85e866` | `eca264a` |
+|---|---|---|
+| 0.05 s | resumed, 1.9e-15 | resumed, 1.9e-15 |
+| 0.15 s | resumed, 1.9e-15 | resumed, 1.9e-15 |
+| 0.4 s | read and resume fail: `bad heap index` | resumed, 1.9e-15 |
+| 0.8 s | read and resume fail: `bad heap index` | resumed, 7.7e-16 |
+
+Resumed runs have masks, hits and weight sum equal to the reference, with every block
+committed and hit-verified.
+
+Synthetic checkpoint (libhdf5 2.3.0, HDF5.jl 0.17.4):
+
+| writer | kills | broken | failure |
+|---|---|---|---|
+| `rewrite` (as `a85e866`) | 8 | 8 | `bad heap index` in `detector_hwp_modes` |
+| `once` (as `eca264a`), `run_stress.sh` | 7 | 1 | next writer fails: `addr overflow` (chunk past the end of allocation); slice check passes |
+| `once` (as `eca264a`), `run_stress2.sh` | 36 | 1 | whole read of `hits` fails: `addr overflow` |
+| `early` | 34 | 0 | - |
+
+In both broken `once` files the committed blocks still read back by slice (1,493 and 90
+blocks). In the probe, every kill between writes left a readable, resumable file for
+both layouts. With the default allocation the on-disk index holds only committed chunks
+(e.g. 19,200 `hits` chunks after 300 blocks). With early allocation the chunk counts,
+address hashes and file size (4,896,804,559 bytes) are identical from creation to
+completion. Early creation takes 4.8 s; unwritten pixels read 0 (`hits`) and NaN
+(`map`) in both layouts.
