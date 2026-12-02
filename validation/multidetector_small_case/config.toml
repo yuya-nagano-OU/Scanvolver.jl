@@ -88,6 +88,35 @@ beta_order_series = [3, 4, 6, 8, 12, 16]
 beta_order_series_kappa = 16
 min_series_points = 3
 
+[t2b_hwp]
+# T2b extended to a rotating HWP (Claude review of the GPU on-the-fly HWP path,
+# 2026-12-02). Reference: litebird_sim MuellerConvolver TOD at the Falcons pointings
+# and HWP angles, binned with litebird_sim's own polarisation angle
+# (_get_pol_angle: 2 alpha - theta_det + psi). The HWP angle alpha is the mechanical
+# angle in each detector's beam frame, as MuellerConvolver and Scanvolver take it.
+angular_speed_radpsec = 3.832743037379547   # 2 pi x 0.61 Hz (36.6 rpm); 1 Hz sampling keeps 4 alpha well spread
+start_angle_rad = 0.31
+start_time_simulation_s = 0.0               # common origin for both detectors (B starts on day 20)
+hwp_angle_offset_rad = [0.17, -0.29]        # per [[detector]], in that detector's beam frame
+# Scanvolver runs: "ideal" and "mueller" (fixed matrix rotated by alpha), and the ideal
+# HWP written as a 0f/4f focal-plane table ("fourier_ideal", docs/hwp_convolution.md).
+cases = ["ideal", "mueller", "fourier_ideal"]
+settings = [[8, 8], [12, 12], [16, 16]]     # [kappa, beta_order]; the last is the converged one
+# Report only, at the converged setting: the non-ideal matrix with lowell_hwp = "full_sum".
+report_only_cases = ["mueller_full_sum"]
+# Non-ideal fixed HWP Mueller matrix, rows = outputs, IQUV, with I <-> P leakage.
+mueller = [[0.98, 0.012, -0.006, 0.0],
+           [0.015, 0.95, 0.03, 0.0],
+           [-0.008, 0.025, -0.93, 0.0],
+           [0.0, 0.0, 0.0, -0.9]]
+# Ideal HWP as a focal-plane table: M(alpha) = M0f + A4 cos(4 alpha + phi4).
+fourier_ideal_0f = [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, -1.0]]
+fourier_ideal_4f_amplitude = [[0.0, 0.0, 0.0, 0.0], [0.0, 1.0, 1.0, 0.0], [0.0, 1.0, 1.0, 0.0], [0.0, 0.0, 0.0, 0.0]]
+fourier_ideal_4f_phase = [[0.0, 0.0, 0.0, 0.0],
+                          [0.0, 0.0, -1.5707963267948966, 0.0],
+                          [0.0, -1.5707963267948966, 3.141592653589793, 0.0],
+                          [0.0, 0.0, 0.0, 0.0]]
+
 [tolerance]
 # T2a: E_sum path vs per-detector (b_p, M_p) summed then solved. Same algorithm, so rounding only.
 t2a_max_abs_over_max = 1e-10        # max |dm| / max |m_ref|, per Stokes, pixels valid in both
@@ -102,6 +131,13 @@ t2b_floor_over_max = 1e-8
 # litebird_sim.add_convolved_sky on the first samples vs the direct ducc0 call
 # (same arguments, so 0 is expected); t2b_reference.py fails above this.
 t2b_lbs_function_max_rel_diff = 1e-12
+# T2b-HWP (t2b_hwp_reference.py, t2b_hwp_compare.py).
+t2b_hwp_reference_epsilon = 1e-12
+t2b_hwp_eta_formula_max_abs_rad = 1e-7      # Falcons eta vs start + offset + omega (t - t_sim), wrapped
+t2b_hwp_lbs_function_max_rel_diff = 1e-12   # add_convolved_sky(hwp_angle, mueller_hwp) vs direct MuellerConvolver
+t2b_hwp_floor_over_max = 1e-8               # converged setting vs reference, max |dm| / max |m_ref|
+t2b_hwp_fourier_vs_rotating = 1e-10         # Scanvolver fourier_ideal vs ideal, same setting
+t2b_hwp_negative_control_min = 1e-3         # a wrong angle convention in the reference must exceed this
 # T4: GPU-generated geometry vs CPU path on the same pointing route.
 t4_angle_abs_rad = 1e-12            # alpha, beta, gamma (Float64); alpha+gamma only where sy < eps
 t4_boundary_margin_rad = 1e-12      # pixel membership may differ only this close to a boundary
