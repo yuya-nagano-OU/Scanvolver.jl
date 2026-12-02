@@ -6,7 +6,9 @@ TOD: for every detector and sky, ducc0.totalconvolve.Interpolator called exactly
 as litebird_sim calls it without HWP (separate=False, lmax, kmax = bnmax, double
 precision, epsilon from the config) at the exact-mode pointings, with phi wrapped
 to [0, 2 pi). The first samples are also run through litebird_sim.add_convolved_sky
-itself and must agree.
+itself; if the relative difference is not finite or exceeds
+t2b_lbs_function_max_rel_diff, the script writes t2b_reference_failed.json instead
+of the reference and exits with status 1.
 
 Maps: per pixel, solve sum_t w v v^T m = sum_t w v d with v = (1, cos 2psi, sin 2psi),
 real normal equations written here independently of Scanvolver. The pixel mask uses
@@ -35,8 +37,10 @@ cfg = tomllib.loads(Path(config_path).read_text())
 inputs, out = Path(input_dir), Path(output_dir)
 out.mkdir(parents=True, exist_ok=True)
 target = out / "t2b_reference.h5"
-if target.exists():
-    raise SystemExit(f"refusing to overwrite {target}")
+failed = out / "t2b_reference_failed.json"
+for path in (target, failed):
+    if path.exists():
+        raise SystemExit(f"refusing to overwrite {path}")
 
 nside, lmax, bnmax = (cfg["harmonics"][k] for k in ("nside", "lmax", "bnmax"))
 npix = hp.nside2npix(nside)
@@ -127,6 +131,15 @@ for d, det in enumerate(detectors):
     parts.append(binning_sums(ptg, tods))
 tod_seconds = time.time() - started
 
+lbs_limit = cfg["tolerance"]["t2b_lbs_function_max_rel_diff"]
+lbs_pass = all(np.isfinite(v) and v <= lbs_limit for v in lbs_check.values())
+if not lbs_pass:
+    failed.write_text(json.dumps(dict(litebird_sim_function_max_rel_diff=lbs_check,
+                                      limit=lbs_limit, epsilon=epsilon), indent=2))
+    print(f"t2b_reference: litebird_sim function check failed: {lbs_check} (limit {lbs_limit})",
+          file=sys.stderr)
+    sys.exit(1)
+
 combined, inverse_condition, weight_sum = solve(parts, weights)
 single = np.stack([solve([p], [w])[0] for p, w in zip(parts, weights)])
 
@@ -146,6 +159,7 @@ summary = dict(
     valid_pixels_combined=int(np.isfinite(combined[0, 0]).sum()),
     valid_pixels_single={d["name"]: int(np.isfinite(single[i, 0, 0]).sum()) for i, d in enumerate(detectors)},
     litebird_sim_function_max_rel_diff=lbs_check,
+    litebird_sim_function_limit=lbs_limit, litebird_sim_function_pass=lbs_pass,
     ducc0_version=ducc0.__version__, litebird_sim_version=lbs.__version__,
 )
 (out / "t2b_reference_summary.json").write_text(json.dumps(summary, indent=2))

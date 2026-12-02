@@ -19,11 +19,13 @@
 #   Float32 splits vs the Float64 truth              <= t5_float32_max_ratio_to_unsplit
 #                                                       x (Float32 unsplit vs the Float64 truth)
 #   fault: one chunk dropped (Float64)               must fail
-# The Float32 rule asks that chunking is no less accurate than the existing
-# single-pass Float32 moments. The first run compared Float32 splits with the
-# Float32 unsplit moments against a fixed 1e-5 and failed, because that reference
-# itself is 3e-5 to 5e-5 off the truth; the split-vs-unsplit Float32 numbers are
-# still reported.
+# The "Float64 truth" for Float32 is computed with the Float32 plan's beta_max
+# (Codex review of f1a7a4e): automatic_scan_plan widens beta_max by a
+# precision-dependent margin, so the automatic Float32 and Float64 plans expand the
+# moments in different Chebyshev bases and their raw difference is not a precision
+# error. The basis change alone is reported as `basis_change_only`.
+# The Float32 rule (chunking no less accurate than the existing single pass) is a
+# regression condition, not a statement that Float32 is accurate enough for maps.
 
 using Scanvolver, CUDA, HDF5, TOML, Random
 
@@ -43,6 +45,9 @@ cp = ConvolutionParams(nside_output = h["nside"], lstart = 0, lstop = h["lmax"],
                        numofsky = 1, numofbeam = 1, bnmax = h["bnmax"], κ = c["kappa"])
 plans = Dict(T => automatic_scan_plan(cp; beta_order = c["beta_order"], precision = T) for T in (Float64, Float32))
 fraction, _ = SV.resolve_memory_fraction(:auto)
+plan32 = plans[Float32]
+plan64_on32 = ScanMomentPlan(kappa = plan32.kappa, nmax = plan32.nmax, beta_order = plan32.beta_order,
+                             beta_max = Float64(plan32.beta_max), precision = Float64)
 limit64 = Float64(tol["t5_moment_rel_float64"])
 ratio32 = Float64(tol["t5_float32_max_ratio_to_unsplit"])
 
@@ -109,8 +114,10 @@ for name in names
         positions = whole[Float64].positions
         hits = whole[Float64].hits
         truth = accumulate([whole[Float64]], positions, Float64)
+        truth32 = accumulate([ring_part(plan64_on32, full, geometry)], positions, Float64)
         whole32 = accumulate([whole[Float32]], positions, Float32)
-        note!("$(name)/Float32/unsplit_vs_Float64_truth", hit_normalized(whole32.S, truth.S, hits))
+        note!("$(name)/basis_change_only", hit_normalized(truth32.S, truth.S, hits))
+        note!("$(name)/Float32/unsplit_vs_Float64_truth", hit_normalized(whole32.S, truth32.S, hits))
         for (label, buffers) in chunked
             for T in (Float64, Float32)
                 parts = [ring_part(plans[T], b, geometry) for b in buffers]
@@ -129,7 +136,7 @@ for name in names
                               hit_normalized(dropped.S, truth.S, hits))
                     end
                 else
-                    note!("$(name)/Float32/$(label)/vs_Float64_truth", hit_normalized(acc.S, truth.S, hits))
+                    note!("$(name)/Float32/$(label)/vs_Float64_truth", hit_normalized(acc.S, truth32.S, hits))
                 end
             end
         end
@@ -158,6 +165,8 @@ as_expected = all(v["pass"] == v["expected_pass"] for v in values(checks))
 summary = Dict{String,Any}(
     "case_id" => cfg["case_id"], "kappa" => c["kappa"], "beta_order" => c["beta_order"],
     "method" => "gemm", "device" => device, "seconds" => seconds,
+    "beta_max_float64_plan" => Float64(plans[Float64].beta_max), "beta_max_float32_plan" => Float64(plan32.beta_max),
+    "float32_truth" => "Float64 moments with the Float32 plan's beta_max",
     "splits" => Dict(k => length(v) for (k, v) in splits(10^7)), "as_expected" => as_expected,
     "checks" => checks, "reported" => reported,
 )
