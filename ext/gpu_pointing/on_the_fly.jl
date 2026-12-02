@@ -240,7 +240,12 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
         SV.write_hwp_provenance(file,get_beam!(beam_cache,first(beam_indices)))
         HDF5.attributes(file)["hwp_fourier_modes_scope"]="first detector; see detector_hwp_modes for all detectors"
     end
-    file["detector_hwp_modes"]=fill("",ndet)
+    # Variable-length HDF5 strings use a shared heap. Rewriting the same
+    # metadata in every block can invalidate already committed metadata when
+    # a process is killed before the heap updates reach disk. Modes depend
+    # only on the configured beam/HWP, so write them once before any blocks.
+    file["detector_hwp_modes"]=[join(string.(use_hwp ? get_beam!(beam_cache,beam_indices[d]).modes : [:constant]),",") for d in eachindex(dets)]
+    HDF5.flush(file)
     end
     valid_pixels=sum(read(writer.valid)[done.==1]);resumed_blocks=count(==(1),done)
     timing=Dict("setup"=>time()-setup_started,"coverage"=>0.0,"geometry"=>0.0,"moments"=>0.0,
@@ -318,8 +323,6 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                             plan=nothing
                             try
                                 plan=DevicePlan(observations[d];coordinates=coordinate_system(cfg),max_chunk_samples=chunk_capacity)
-                                metadata=file["detector_hwp_modes"]
-                                try;metadata[d:d]=[join(string.(modes),",")];finally;close(metadata);end
                                 counts["moment_states"]+=length(modes)
                                 cv=haskey(cached,d) ? cached[d] : load_coverage(coverage_paths[d])
                                 ids=selection==:coverage ? selected_blocks(cv,plan,grid,pixels) : Int32[]
