@@ -225,3 +225,51 @@ Normalised by the map maximum instead, the worst values are 0.8e-4 to 1.6e-4 for
 I and 2.6e-4 to 6.0e-4 for Q and U, at kappa 8 / beta_order 8 as well (the kappa 8
 truncation, 1.8e-8, is negligible next to them). Masks agree. No threshold is
 applied: the accuracy the maps need is a science decision.
+
+## T2b-HWP: GPU on-the-fly HWP path against litebird_sim (2026-12-02)
+
+Independent check of the HWP path of the GPU on-the-fly pipeline (Codex branch
+`codex/gpu-on-the-fly-completion-20261201`, commit `2f832a5`), whose own HWP
+reference shares its angle convention. Settings in `[t2b_hwp]` of `config.toml`:
+ideal HWP at 2 pi x 0.61 rad/s, start angle 0.31, per-detector offsets 0.17 / -0.29
+in each detector's beam frame, common `start_time_simulation_s = 0`.
+
+- `generate_hwp_angles.jl` (run with the on-the-fly project, i.e. the same pinned
+  Falcons) builds the Observation from the config and writes the Falcons pointings
+  and HWP angles. The pointings equal the T1 pointings bit for bit.
+- `t2b_hwp_reference.py`: litebird_sim 0.18.0 `MuellerConvolver` TOD (epsilon 1e-12),
+  binned with litebird_sim's own polarisation angle `_get_pol_angle` (2 alpha + psi
+  here), for the ideal matrix and a non-ideal matrix with I <-> P leakage. It fails
+  (exit 1, only `t2b_hwp_reference_failed.json`) unless the Falcons eta equals
+  start + offset + omega (t - t_sim) within 1e-7 rad (observed 4.6e-9 and 6.7e-9)
+  and `add_convolved_sky(hwp_angle, mueller_hwp)` equals the direct call (observed 0).
+  It also writes three wrong-angle references (negative controls).
+- `t2b_hwp_run.jl` runs `convolve_pointing_to_hdf5` for ideal, mueller and the ideal
+  HWP written as a 0f/4f table, at kappa / beta_order 8/8, 12/12, 16/16, plus the
+  non-ideal matrix with `lowell_hwp = "full_sum"` at 16/16 (report only).
+- `t2b_hwp_compare.py` checks the preconditions, then masks, convergence,
+  monotonicity, fourier vs rotating and the negative controls; exit 1 on any deviation.
+
+```bash
+GEO=/home/penzias/scanvolver_gpu_geometry_20261201
+cd $GEO && julia --project=validation/gpu_pointing_geometry $D/generate_hwp_angles.jl $D/config.toml $RES/inputs $RES/t2b_hwp/angles
+$P -I $D/t2b_hwp_reference.py $D/config.toml $RES/inputs $RES/t2b_hwp/angles $RES/t2b_hwp/reference
+cd $GEO && julia --project=validation/gpu_pointing_geometry $D/t2b_hwp_run.jl $D/config.toml $RES/inputs $RES/t2b_hwp/runs 0
+$P -I $D/t2b_hwp_compare.py $D/config.toml $RES/t2b_hwp/reference $RES/t2b_hwp/runs
+```
+
+Combined maps, max over skies and Stokes of max|dm| / max|m_ref|; masks equal everywhere
+(9,761 valid pixels), hits 11,232,000:
+
+| kappa / beta_order | ideal | non-ideal matrix | ideal as 0f/4f table |
+|---|---|---|---|
+| 8 / 8 | 2.8e-8 | 2.9e-8 | 2.8e-8 |
+| 12 / 12 | 1.4e-12 | 1.5e-12 | 1.4e-12 |
+| 16 / 16 | 3.4e-13 | 3.7e-13 | 3.4e-13 |
+
+The 0f/4f table equals the rotating ideal matrix within 3.3e-15. The non-ideal matrix
+with `full_sum` gives 3.9e-13; these skies have no power below ell = 2, so the low-ell
+option cannot differ here. The wrong-angle references are rejected: chi = 2 alpha - psi
+2.2, chi = psi 3.4, offsets dropped 1.2. Probes in `$RES/probe_t2b_hwp`: a missing run
+and an impossible eta tolerance both exit 1. Results in `$RES/t2b_hwp`, logs
+`$RES/logs/t2b_hwp_*.log`.
