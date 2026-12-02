@@ -137,13 +137,26 @@ function convolve_case(args...;kwargs...)
     end
 end
 
+function detector_groups(order,beam_indices,group_beams)
+    groups=Vector{Int}[];by_beam=Dict{Int,Int}()
+    for detector in order
+        key=beam_indices[detector]
+        if group_beams && haskey(by_beam,key)
+            push!(groups[by_beam[key]],detector)
+        else
+            push!(groups,[detector]);by_beam[key]=length(groups)
+        end
+    end
+    groups
+end
+
 function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_block::Int=128,
                        chunk_capacity::Int=1<<18,l_tile::Int=8,device::Int=0,
                        selection::Symbol=:coverage,detector_order=collect(eachindex(cfg["detector"])),
                        metadata_budget::Int=256<<20,workspace_limit::Int=512<<20,
                        reclaim_per_band::Bool=true,sky_batch_size::Int=8,beam_cache_budget::Int=256<<20,sky_cache_budget::Int=2<<30,
                        max_pixels::Int=typemax(Int),device_budget_bytes::Int=0,
-                       band_limit::Int=typemax(Int),resume::Bool=false,block_indices=nothing,progress_callback=nothing,block_partition::Tuple{Int,Int}=(0,1))
+                       band_limit::Int=typemax(Int),resume::Bool=false,block_indices=nothing,progress_callback=nothing,block_partition::Tuple{Int,Int}=(0,1),group_beams::Bool=true)
     cfg=deepcopy(cfg)
     wall_started=time()
     assert_pinned_environment()
@@ -174,6 +187,9 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     cp=ConvolutionParams(nside_output=h["nside"],lstart=0,lstop=h["lmax"],lmax=h["lmax"],numofsky=batch_size,numofbeam=1,bnmax=h["bnmax"],κ=c["kappa"],HWP=use_hwp,HWP_rpm=use_hwp ? Float64(cfg["hwp"]["angular_speed_radpsec"])*60/(2pi) : nothing)
     beam_indices=Int[get(det,"beam_index",d) for (d,det) in enumerate(dets)]
     all(i->1<=i<=beam_bank.nbeam,beam_indices) || throw(ArgumentError("invalid beam index"))
+    groups=detector_groups(detector_order,beam_indices,group_beams)
+    mode_limit=use_hwp ? (cfg["scan"]["hwp"]=="ideal" ? 3 : 5) : 1
+    moment_buffers=mode_limit*(any(g->length(g)>1,groups) ? 2 : 1)
     physical_cp=cp
     beam_cache=PreparedBeamCache(beam_bank,physical_cp,cfg;precision=T,budget=beam_cache_budget)
     cp=SV._geometry_params(physical_cp,get_beam!(beam_cache,first(beam_indices)))
@@ -181,7 +197,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     available_budget=floor(Int,0.8*SV._available_device_bytes())
     device_budget_bytes=device_budget_bytes>0 ? min(device_budget_bytes,available_budget) : available_budget
     work=plan_pixel_blocks(cp,mp;band_rings,max_pixels,budget_bytes=device_budget_bytes,
-                           chunk_capacity,l_tile,workspace_limit,precision=T,hwp=use_hwp)
+                           chunk_capacity,l_tile,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,verify_hits=true)
     l_tile=work.l_tile
     selected_indices=block_indices===nothing ? collect(eachindex(work.blocks)) : Int.(collect(block_indices))
     allunique(selected_indices) && all(i->1<=i<=length(work.blocks),selected_indices) ||
@@ -192,7 +208,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     fingerprint,provenance=run_fingerprint(cfg,input_dir,work.blocks,Dict(
         "selection"=>String(selection),"coverage_block"=>coverage_block,"chunk_capacity"=>chunk_capacity,
         "l_tile"=>l_tile,"sky_batch_size"=>batch_size,"detector_order"=>detector_order,
-        "workspace_limit"=>workspace_limit,"cuda_version"=>string(pkgversion(CUDA)),"falcons_version"=>string(pkgversion(Falcons))))
+        "workspace_limit"=>workspace_limit,"group_beams"=>group_beams,"moment_batch_layout"=>"fused.v1","cuda_version"=>string(pkgversion(CUDA)),"falcons_version"=>string(pkgversion(Falcons))))
     setup_started=wall_started
     grid=writer=device_table=rd=nothing;completed=false
     try
@@ -228,10 +244,10 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     end
     valid_pixels=sum(read(writer.valid)[done.==1]);resumed_blocks=count(==(1),done)
     timing=Dict("setup"=>time()-setup_started,"coverage"=>0.0,"geometry"=>0.0,"moments"=>0.0,
-                "operators"=>0.0,"beam_input"=>0.0,"sky_input"=>0.0,"sky_cpu_input"=>0.0,"sky_upload"=>0.0,"sky_contraction"=>0.0,"solve"=>0.0,"ringd"=>0.0)
+                "operators"=>0.0,"moment_grouping"=>0.0,"beam_input"=>0.0,"sky_input"=>0.0,"sky_cpu_input"=>0.0,"sky_upload"=>0.0,"sky_contraction"=>0.0,"solve"=>0.0,"ringd"=>0.0)
     counts=Dict("prepass_samples"=>0,"generated_samples"=>0,"selected_hits"=>0,"block_metadata_upload_bytes"=>0,
                 "coverage_metadata_bytes"=>0,"cached_metadata_bytes"=>0,"gemm_chunks"=>0,"direct_chunks"=>0,
-                "operator_builds"=>0,"moment_states"=>0,"sky_batch_uploads"=>0,"ringd_builds"=>0,"hit_checks"=>0)
+                "operator_builds"=>0,"moment_states"=>0,"moment_basis_builds"=>0,"beam_group_applications"=>0,"sky_batch_uploads"=>0,"ringd_builds"=>0,"hit_checks"=>0)
     counts["selected_hits"]=sum(read(writer.hits)[done.==1])
     footprint=Dict("max_pixel_block"=>0,"max_moment_bytes"=>0,"max_operator_sum_bytes"=>0,
                    "max_gemm_workspace_bytes"=>0,"max_geometry_bytes"=>0,"max_sky_batch_count"=>0,"max_sky_bank_bytes"=>0)
@@ -278,79 +294,94 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                 w_sum=own(CUDA.zeros(Float64,pcount));h2_sum=own(CUDA.zeros(ComplexF64,pcount));h4_sum=own(CUDA.zeros(ComplexF64,pcount))
                 footprint["max_pixel_block"]=max(footprint["max_pixel_block"],pcount)
                 footprint["max_operator_sum_bytes"]=max(footprint["max_operator_sum_bytes"],sizeof(e_sum))
-                # Detector outside l tile: only this detector's raw moments reside.
-                for d in detector_order
-                    plan=nothing
+                # Only identical beam indices share raw sums. Different beams
+                # are applied separately, then their operators enter E_sum.
+                for group in groups
+                    input_elapsed=@elapsed blm=get_beam!(beam_cache,beam_indices[first(group)])
+                    timing["beam_input"]+=input_elapsed
+                    modes=use_hwp ? blm.modes : [:constant]
+                    components=use_hwp ? blm.components : [blm]
+                    first(modes)==:constant || error("first HWP mode must preserve detector hit statistics")
+                    batch_state=RawMomentBatch(mp,pixels;modes,demodulate_hwp=use_hwp)
+                    group_sums=CuArray[]
                     try
-                        plan=DevicePlan(observations[d];coordinates=coordinate_system(cfg),max_chunk_samples=chunk_capacity)
-                        input_elapsed=@elapsed blm=get_beam!(beam_cache,beam_indices[d])
-                        timing["beam_input"]+=input_elapsed
-                        modes=use_hwp ? blm.modes : [:constant]
-                        components=use_hwp ? blm.components : [blm]
-                        metadata=file["detector_hwp_modes"]
-                        try;metadata[d:d]=[join(string.(modes),",")];finally;close(metadata);end
-                        for (component_number,(mode,beam_component)) in enumerate(zip(modes,components))
-                        state=RawMomentState(mp,pixels;hwp_mode=mode,demodulate_hwp=use_hwp)
-                        try
-                        counts["moment_states"]+=1
-                        footprint["max_moment_bytes"]=max(footprint["max_moment_bytes"],sizeof(state.sums))
-                        ids=if selection==:coverage
-                            cv=haskey(cached,d) ? cached[d] : load_coverage(coverage_paths[d])
-                            selected_blocks(cv,plan,grid,pixels)
-                        else
-                            Int32[]
-                        end
-                        batches=selection==:coverage ?
-                            [view(ids,i:min(i+chunk_capacity÷coverage_block-1,length(ids))) for i in 1:(chunk_capacity÷coverage_block):length(ids)] :
-                            [i:min(i+chunk_capacity-1,plan.nsamples) for i in 1:chunk_capacity:plan.nsamples]
-                        for batch in batches
-                            elapsed=@elapsed chunk=selection==:coverage ? geometry_blocks(plan,grid,batch,cv.block_size) : geometry_chunk(plan,grid,batch)
-                            timing["geometry"]+=elapsed;counts["generated_samples"]+=length(chunk.pixel)
-                            selection==:coverage && (counts["block_metadata_upload_bytes"]+=4length(batch))
-                            footprint["max_geometry_bytes"]=max(footprint["max_geometry_bytes"],sum(sizeof,values(chunk))+4)
-                            try
-                                elapsed=@elapsed result=add_chunk!(state,chunk;workspace_limit=workspace_limit)
-                                timing["moments"]+=elapsed
-                                component_number==1 && (counts["selected_hits"]+=result.selected_hits)
-                                result.method==:gemm && (counts["gemm_chunks"]+=1)
-                                result.method==:direct && (counts["direct_chunks"]+=1)
-                                footprint["max_gemm_workspace_estimate_bytes"]=max(footprint["max_gemm_workspace_estimate_bytes"],result.workspace_bytes)
-                                result.method==:gemm && (footprint["max_gemm_workspace_bytes"]=max(footprint["max_gemm_workspace_bytes"],result.workspace_bytes))
-                            finally;free_chunk!(chunk);end
-                        end
-                        if component_number==1
-                        hits=Array(state.hits)
-                        sum(hits)==writer.expected[band_number,d] || error("pixel block $band_number detector $d missed samples: actual=$(sum(hits)), expected=$(writer.expected[band_number,d])")
-                        counts["hit_checks"]+=1
-                        ds.hits[pixels,d]=hits
-                        ds.det_psi2[pixels,d]=Array(state.psi2);ds.det_psi4[pixels,d]=Array(state.psi4)
-                        if mode==:constant
-                            Array(state.sums[1,1,mp.kappa+1,mp.nmax+1,:])==Complex{T}.(hits) || error("constant raw moment differs from integer hit counts")
-                        end
-                        w_sum .+= weights[d].*state.hits;h2_sum .+=weights[d].*state.psi2;h4_sum .+=weights[d].*state.psi4
-                        end
-                        elapsed=@elapsed begin
-                          for lf in cp.lstart:l_tile:cp.lstop
-                            ll=min(lf+l_tile-1,cp.lstop)
-                            kernel=build_effective_kernel_gpu(context.table,state.sums,lf,ll)
-                            counts["operator_builds"]+=1
-                            effective=nothing
-                            try
-                                effective=apply_beams_gemm_gpu(context.table,kernel,beam_component,lf,ll)
-                                terms=((lf-cp.lstart)*terms_per_l+1):((ll-cp.lstart+1)*terms_per_l)
-                                add_detector_operator!(e_sum,effective,first(terms),weights[d])
-                            finally
-                                effective===nothing || CUDA.unsafe_free!(effective)
-                                CUDA.unsafe_free!(kernel)
+                        if length(group)>1
+                            for state in batch_state.states
+                                push!(group_sums,CUDA.zeros(eltype(state.sums),size(state.sums)))
                             end
-                          end
-                          CUDA.synchronize()
+                        end
+                        bytes=sum(sizeof(state.sums) for state in batch_state.states)+sum(sizeof,group_sums;init=0)
+                        footprint["max_moment_bytes"]=max(footprint["max_moment_bytes"],bytes)
+                        counts["beam_group_applications"]+=1
+                        for (detector_number,d) in enumerate(group)
+                            detector_number==1 || reset_batch!(batch_state)
+                            plan=nothing
+                            try
+                                plan=DevicePlan(observations[d];coordinates=coordinate_system(cfg),max_chunk_samples=chunk_capacity)
+                                metadata=file["detector_hwp_modes"]
+                                try;metadata[d:d]=[join(string.(modes),",")];finally;close(metadata);end
+                                counts["moment_states"]+=length(modes)
+                                cv=haskey(cached,d) ? cached[d] : load_coverage(coverage_paths[d])
+                                ids=selection==:coverage ? selected_blocks(cv,plan,grid,pixels) : Int32[]
+                                time_block=cv.block_size
+                                batches=selection==:coverage ?
+                                    [view(ids,i:min(i+chunk_capacity÷time_block-1,length(ids))) for i in 1:(chunk_capacity÷time_block):length(ids)] :
+                                    [i:min(i+chunk_capacity-1,plan.nsamples) for i in 1:chunk_capacity:plan.nsamples]
+                                for batch in batches
+                                    elapsed=@elapsed chunk=selection==:coverage ? geometry_blocks(plan,grid,batch,time_block) : geometry_chunk(plan,grid,batch)
+                                    timing["geometry"]+=elapsed;counts["generated_samples"]+=length(chunk.pixel)
+                                    selection==:coverage && (counts["block_metadata_upload_bytes"]+=4length(batch))
+                                    footprint["max_geometry_bytes"]=max(footprint["max_geometry_bytes"],sum(sizeof,values(chunk))+4)
+                                    try
+                                        elapsed=@elapsed result=add_chunk!(batch_state,chunk;workspace_limit=workspace_limit)
+                                        timing["moments"]+=elapsed;counts["selected_hits"]+=result.selected_hits
+                                        result.method!=:empty && (counts["moment_basis_builds"]+=1)
+                                        result.method==:gemm && (counts["gemm_chunks"]+=1)
+                                        result.method==:direct && (counts["direct_chunks"]+=1)
+                                        footprint["max_gemm_workspace_estimate_bytes"]=max(footprint["max_gemm_workspace_estimate_bytes"],result.workspace_bytes)
+                                        result.method==:gemm && (footprint["max_gemm_workspace_bytes"]=max(footprint["max_gemm_workspace_bytes"],result.workspace_bytes))
+                                    finally;free_chunk!(chunk);end
+                                end
+                                state=first(batch_state.states);hits=Array(state.hits)
+                                expected_hits=writer.expected[band_number,d]
+                                sum(hits)==expected_hits || error("pixel block $band_number detector $d missed samples: actual=$(sum(hits)), expected=$expected_hits")
+                                counts["hit_checks"]+=1
+                                ds.hits[pixels,d]=hits;ds.det_psi2[pixels,d]=Array(state.psi2);ds.det_psi4[pixels,d]=Array(state.psi4)
+                                Array(state.sums[1,1,mp.kappa+1,mp.nmax+1,:])==Complex{T}.(hits) || error("constant raw moment differs from integer hit counts")
+                                w_sum .+=weights[d].*state.hits;h2_sum .+=weights[d].*state.psi2;h4_sum .+=weights[d].*state.psi4
+                                if !isempty(group_sums)
+                                    elapsed=@elapsed begin
+                                        for (aggregate,state) in zip(group_sums,batch_state.states)
+                                            aggregate .+= weights[d].*state.sums
+                                        end
+                                        CUDA.synchronize()
+                                    end
+                                    timing["moment_grouping"]+=elapsed
+                                end
+                            finally;plan===nothing || close!(plan);end
+                        end
+                        sums=isempty(group_sums) ? [state.sums for state in batch_state.states] : group_sums
+                        weight=isempty(group_sums) ? weights[only(group)] : 1.0
+                        elapsed=@elapsed begin
+                            for (raw,beam_component) in zip(sums,components)
+                                for lf in cp.lstart:l_tile:cp.lstop
+                                    ll=min(lf+l_tile-1,cp.lstop)
+                                    kernel=build_effective_kernel_gpu(context.table,raw,lf,ll)
+                                    counts["operator_builds"]+=1;effective=nothing
+                                    try
+                                        effective=apply_beams_gemm_gpu(context.table,kernel,beam_component,lf,ll)
+                                        terms=((lf-cp.lstart)*terms_per_l+1):((ll-cp.lstart+1)*terms_per_l)
+                                        add_detector_operator!(e_sum,effective,first(terms),weight)
+                                    finally
+                                        effective===nothing || CUDA.unsafe_free!(effective);CUDA.unsafe_free!(kernel)
+                                    end
+                                end
+                            end
+                            CUDA.synchronize()
                         end
                         timing["operators"]+=elapsed
-                        finally;free!(state);end
-                        end
                     finally
-                        plan===nothing || close!(plan)
+                        try;free!(batch_state);finally;foreach(CUDA.unsafe_free!,group_sums);end
                     end
                 end
                 weights_band=Array(w_sum);h2_band=Array(h2_sum);h4_band=Array(h4_sum)
@@ -443,7 +474,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                      "reclaim_per_band"=>reclaim_per_band,"timing_seconds"=>timing,"counts"=>counts,
                      "footprint_payload_bytes"=>footprint,"band_rings"=>band_rings,"coverage_block"=>coverage_block,
                      "selection"=>String(selection),"num_skies"=>nsky,"sky_batch_size"=>batch_size,"chunk_capacity"=>chunk_capacity,"l_tile"=>l_tile,
-                     "detector_order"=>detector_order,"valid_pixels"=>valid_pixels,"bands"=>band_records,
+                     "detector_order"=>detector_order,"group_beams"=>group_beams,"detector_groups"=>groups,"moment_buffers"=>moment_buffers,"valid_pixels"=>valid_pixels,"bands"=>band_records,
                      "hwp_enabled"=>use_hwp,"hwp_response"=>cfg["scan"]["hwp"],
                      "precision"=>string(T),"statistics_precision"=>"Float64","beta_max"=>Float64(mp.beta_max),
                      "sky_bank"=>sky_cache_summary(sky_cache),"beam_bank"=>cache_summary(beam_cache),"run_fingerprint"=>fingerprint,"resumed_blocks"=>resumed_blocks,
