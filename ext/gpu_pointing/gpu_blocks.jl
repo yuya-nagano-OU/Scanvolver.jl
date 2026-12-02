@@ -9,7 +9,10 @@ struct CoverageTable
     block_size::Int
     minimum_pixel::Vector{Int32}
     maximum_pixel::Vector{Int32}
+    pixel_block_ends::Vector{Int32}
+    expected_hits::Vector{Int64}
 end
+CoverageTable(signature,block_size,low,high)=CoverageTable(signature,block_size,low,high,Int32[],Int64[])
 
 function scan_signature(plan,grid,detector)
     p=plan.host
@@ -83,26 +86,71 @@ function coverage_kernel!(minimum_pixel,maximum_pixel,pixels,block_size)
 end
 
 "Build conservative per-detector coverage with one GPU scan and bounded host metadata."
-function build_coverage(plan,grid,block_size::Integer;detector::Int=1)
+@inline function pixel_block_index(ends,pixel)
+    lo=1;hi=length(ends)
+    while lo<hi
+        mid=(lo+hi)>>>1
+        if pixel<=ends[mid];hi=mid;else;lo=mid+1;end
+    end
+    lo
+end
+function block_hits_kernel!(hits,ends,pixels)
+    i=(Int(blockIdx().x)-1)*Int(blockDim().x)+Int(threadIdx().x)
+    stride=Int(gridDim().x)*Int(blockDim().x)
+    while i<=length(pixels)
+        block=pixel_block_index(ends,pixels[i])
+        CUDA.atomic_add!(pointer(hits,block),Int64(1))
+        i+=stride
+    end
+    nothing
+end
+
+function build_coverage(plan,grid,block_size::Integer;detector::Int=1,pixel_blocks=nothing)
     signature=scan_signature(plan,grid,detector)
     0<block_size<=plan.max_chunk_samples || throw(ArgumentError("invalid coverage block size"))
     nblocks=cld(plan.nsamples,block_size)
     lows=Vector{Int32}(undef,nblocks);highs=similar(lows)
+    ends=Int32[]
+    if pixel_blocks!==nothing
+        next_pixel=1
+        for block in pixel_blocks
+            block.first_pixel==next_pixel && block.last_pixel>=next_pixel || throw(ArgumentError("verification blocks must partition the whole pixel grid"))
+            push!(ends,Int32(block.last_pixel));next_pixel=block.last_pixel+1
+        end
+        next_pixel==length(grid.theta)+1 || throw(ArgumentError("verification blocks must cover all pixels"))
+    end
+    device_ends=device_hits=nothing
+    try
+    if !isempty(ends)
+        device_ends=CuArray(ends);device_hits=CUDA.zeros(Int64,length(ends))
+    end
     stride=(plan.max_chunk_samples÷block_size)*block_size
     for first_sample in 1:stride:plan.nsamples
         range=first_sample:min(first_sample+stride-1,plan.nsamples)
         chunk=geometry_chunk(plan,grid,range;detector=detector)
         nb=cld(length(range),block_size)
-        lo=CuArray{Int32}(undef,nb);hi=similar(lo)
+        lo=hi=nothing
         try
+            lo=CuArray{Int32}(undef,nb);hi=similar(lo)
             @cuda threads=256 blocks=cld(nb,256) coverage_kernel!(lo,hi,chunk.pixel,Int(block_size))
+            if device_hits!==nothing
+                @cuda threads=256 blocks=min(cld(length(chunk.pixel),256),65535) block_hits_kernel!(device_hits,device_ends,chunk.pixel)
+            end
             offset=(first_sample-1)÷block_size
             lows[offset+1:offset+nb]=Array(lo);highs[offset+1:offset+nb]=Array(hi)
         finally
-            CUDA.unsafe_free!(lo);CUDA.unsafe_free!(hi);free_chunk!(chunk)
+            CUDA.synchronize()
+            lo===nothing || CUDA.unsafe_free!(lo);hi===nothing || CUDA.unsafe_free!(hi);free_chunk!(chunk)
         end
     end
-    return CoverageTable(signature,Int(block_size),lows,highs)
+    hits=device_hits===nothing ? Int64[] : Array(device_hits)
+    isempty(hits) || sum(hits)==plan.nsamples || error("prepass pixel-block hit histogram does not match the observation")
+    return CoverageTable(signature,Int(block_size),lows,highs,ends,hits)
+    finally
+        CUDA.synchronize()
+        device_hits===nothing || CUDA.unsafe_free!(device_hits)
+        device_ends===nothing || CUDA.unsafe_free!(device_ends)
+    end
 end
 
 function selected_blocks(table::CoverageTable,plan,grid,pixels::UnitRange{Int};detector::Int=1)

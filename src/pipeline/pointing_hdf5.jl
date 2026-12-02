@@ -16,6 +16,11 @@ function read_pointing_hdf5(path::AbstractString;pixels=Colon(),skies=Colon(),re
         haskey(attrs,"schema") && read(attrs["schema"])=="Scanvolver.pointing_combined_hdf5.v1" ||
             throw(ArgumentError("not a supported on-the-fly combined-map output"))
         state=only(read(file["run_state"]));done=read(file["block_completed"])
+        verified=haskey(file,"block_hits_verified") ? read(file["block_hits_verified"]) : nothing
+        if verified!==nothing
+            length(verified)==length(done) && all(in((0,1)),verified) || throw(ArgumentError("invalid hit-verification records"))
+            all((done.==0).|(verified.==1)) || throw(ArgumentError("committed pixel block has no independent hit verification"))
+        end
         state in (0,1,2,3) && all(in((0,1)),done) || throw(ArgumentError("invalid completion code"))
         require_complete && !(state==1 && all(==(1),done)) &&
             throw(ArgumentError("pointing output is failed, partial or uncommitted"))
@@ -41,7 +46,7 @@ function read_pointing_hdf5(path::AbstractString;pixels=Colon(),skies=Colon(),re
         weight[bad].=0;h2[bad].=0;h4[bad].=0;ic[bad].=0
         modes=haskey(file,"detector_hwp_modes") ? read(file["detector_hwp_modes"]) : fill("unknown",size(hits,2))
         return (;detector_hwp_modes=modes,map=m,weighted_rhs=rhs,hits,detector_psi2_sum=p2,detector_psi4_sum=p4,weight_sum=weight,h2,h4,inverse_condition=ic,
-                committed_pixels=committed,block_completed=done,run_state=state,
+                committed_pixels=committed,block_completed=done,block_hits_verified=verified,run_state=state,
                 provenance=read(attrs["provenance_toml"]),fingerprint=read(attrs["run_fingerprint"]))
     end
 end
