@@ -273,3 +273,77 @@ option cannot differ here. The wrong-angle references are rejected: chi = 2 alph
 2.2, chi = psi 3.4, offsets dropped 1.2. Probes in `$RES/probe_t2b_hwp`: a missing run
 and an impossible eta tolerance both exit 1. Results in `$RES/t2b_hwp`, logs
 `$RES/logs/t2b_hwp_*.log`.
+
+## Reviews of the GPU on-the-fly code (Codex)
+
+Scripts Claude used to review Codex's GPU on-the-fly pipeline, kept byte for byte as
+they were run (with the absolute paths under `RES`). They only read Codex's worktrees.
+
+### `review_gpu_on_the_fly/`: first review, Codex commit `2f832a5` (2026-12-02)
+
+- `run_final.jl` runs `convolve_pointing_to_hdf5` on the T1 case at kappa / beta_order
+  8/8 and 16/16 (GPU 0).
+- `compare_otf.py` compares those combined maps with the T2b reference (epsilon 1e-12):
+  complete run, masks, weight sum, hits, and error <= 3e-8 (8/8) and 5e-12 (16/16);
+  exit 1 otherwise. Writes `$RES/review_codex/compare_otf.json`.
+- `payload_probe.jl` prints Codex's memory estimate and pixel-block plan for the
+  representative production setting (nside 512, lmax 1024, bnmax 30, kappa 16,
+  beta_order 16).
+
+```bash
+GEO=/home/penzias/scanvolver_gpu_geometry_20261201     # at 2f832a5
+R=$D/review_gpu_on_the_fly
+cd $GEO && julia --project=validation/gpu_pointing_geometry $R/run_final.jl $RES/review_codex/otf
+$P -I $R/compare_otf.py
+cd $GEO && julia --project=validation/gpu_pointing_geometry $R/payload_probe.jl
+```
+
+Combined-map error 1.03e-8 (8/8) and 9.36e-13 (16/16); masks (8,695 valid pixels),
+weight sum and hits (11,232,000) equal.
+
+### `review_gpu_p2/`: review of the P2 fixes, Codex commit `a85e866` (2026-12-02)
+
+Code under test: `/home/penzias/scanvolver_gpu_p2_20261202`, branch
+`codex/gpu-p2-review-fixes-20261202`. `gpu0.sh` and `gpu1.sh` run everything and log
+the commits under test; they source `common.sh` from `$RES/review_p2/scripts/`, where
+these files were copied. Output in `$RES/review_p2`, logs in `$RES/review_p2/logs/`.
+
+- Regression (`gpu0.sh`): `run_otf.jl` and `compare_otf.py` against the T2b reference,
+  then the T2b-HWP runs and comparison of this directory, all on `a85e866`.
+- Same beam (`gpu1.sh`): `make_same_beam.py` writes inputs in which beam B is replaced
+  by beam A (read by the references) and a config in which detector B has
+  `beam_index = 1` (read by the pipeline with the original inputs), so the pipeline
+  groups the two detectors. References from `t2b_reference.py` (epsilon 1e-12) and
+  `t2b_hwp_reference.py` on those inputs; HWP-free runs with and without grouping;
+  the T2b-HWP runs and comparison.
+- `probe_p2.jl`: drops one 32-sample time block of detector B inside one pixel block
+  (by editing the cached coverage table) and resumes that block. Expected: the hit
+  check stops with exactly 32 missed samples and the block is neither committed nor
+  marked verified. Also expects HWP and interpolated runs without
+  `scan.start_time_simulation_s` to be rejected before `maps.h5` exists.
+
+```bash
+mkdir -p $RES/review_p2/scripts $RES/review_p2/logs
+cp $D/review_gpu_p2/* $RES/review_p2/scripts/
+cd $RES/review_p2 && nohup scripts/gpu0.sh > logs/gpu0.log 2>&1 < /dev/null &
+cd $RES/review_p2 && nohup scripts/gpu1.sh > logs/gpu1.log 2>&1 < /dev/null &
+```
+
+Combined maps, max over skies and Stokes of max|dm| / max|m_ref|:
+
+| check | 8 / 8 | 16 / 16 |
+|---|---|---|
+| regression, no HWP (T2b reference) | 1.03e-8 | 9.35e-13 |
+| regression, ideal HWP (T2b-HWP reference) | 2.81e-8 | 3.40e-13 |
+| regression, non-ideal matrix | 2.91e-8 | 3.71e-13 |
+| same beam, no HWP, grouped | 1.05e-8 | 4.70e-13 |
+| same beam, no HWP, not grouped | - | 4.79e-13 |
+| same beam, ideal HWP, grouped | 2.81e-8 | 3.43e-13 |
+| same beam, non-ideal matrix, grouped | 2.91e-8 | 3.74e-13 |
+
+Every comparison passes (exit 0) and every block is hit-verified. `a85e866` differs
+from `2f832a5` by at most 3.4e-14 (no HWP) and 2.1e-15 (HWP), with equal hits.
+Grouped and ungrouped differ by 2.5e-14; grouping halves the operator builds
+(144 -> 72 without HWP). The probe stopped with "pixel block 4 detector 2 missed
+samples: actual=1254240, expected=1254272"; both configs without an origin were
+rejected.
