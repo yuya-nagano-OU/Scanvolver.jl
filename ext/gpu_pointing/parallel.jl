@@ -88,9 +88,17 @@ function merge_pointing_shards(paths,output_dir;resume::Bool=false,sky_batch_siz
                 end
             end
             if haskey(writer.file,"detector_hwp_modes")
-                writer.file["detector_hwp_modes"][:]=modes
+                saved=read(writer.file["detector_hwp_modes"])
+                if saved!=modes
+                    # An empty legacy merge with no committed data may gain
+                    # its first mode records when more shards become ready.
+                    !any(==(1),done) || throw(ArgumentError("saved detector HWP modes differ during merge resume"))
+                    writer.file["detector_hwp_modes"][:]=modes
+                    HDF5.flush(writer.file)
+                end
             else
                 writer.file["detector_hwp_modes"]=modes
+                HDF5.flush(writer.file)
             end
         end
         ds=writer.ds
