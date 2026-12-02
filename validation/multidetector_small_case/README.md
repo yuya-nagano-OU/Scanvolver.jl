@@ -150,6 +150,22 @@ litebird_sim. At the config setting the error is the kappa truncation (1.8e-8 at
 beta_order 16) plus a smaller beta_order part (3.9e-9 at kappa 16). All five
 criteria pass; every setting's T2a run also met its expected outcomes.
 
+After the Codex review of `de2af89`:
+
+- `t2b_reference.py` judges the litebird_sim function check
+  (`t2b_lbs_function_max_rel_diff`, 1e-12; the observed difference is 0). On
+  failure it writes only `t2b_reference_failed.json` and exits 1.
+- `t2b_compare.py` first requires the settings listed under `[t2b]` in the
+  config (the kappa series, the beta_order series, their corner) and the
+  `[convolution]` base, with at least `min_series_points` per series, and a
+  passing litebird_sim check in every reference summary. Directories that are not
+  required are listed but not judged.
+- Rerun in `$RES/t2b_r2` (fresh references, bit-identical to `$RES/t2b`, and
+  links to the eleven setting directories): preconditions and all five criteria
+  pass, exit 0. Probes in `$RES/probe_t2b`: comparing with only `k16_b16` present
+  exits 1 and lists the ten missing settings; an impossible litebird_sim limit
+  exits 1 and writes no reference.
+
 ## T5: moments accumulated over time chunks
 
 `t5_chunks.jl` splits each detector's time stream into 6 equal, 60 equal and 17
@@ -161,24 +177,51 @@ units, `max |S - S_ref| / N_p` over pixels and moment entries (every entry of a
 hit-averaged moment has modulus <= 1).
 
 ```sh
-julia --project=<this worktree> $D/t5_chunks.jl $D/config.toml $RES/inputs $RES/t5_r2 0
+julia --project=<this worktree> $D/t5_chunks.jl $D/config.toml $RES/inputs $RES/t5_r3 0
 ```
 
-Results (2026-12-01, kappa 8, beta_order 8, GEMM moments), worst over rings:
+The Float64 truth for the Float32 comparisons uses the Float32 plan's `beta_max`
+(Codex review of `f1a7a4e`): `automatic_scan_plan` adds a precision-dependent
+margin (here 0.033206666811783 for Float64 and 0.033206701278687 for Float32), so
+the two automatic plans expand the moments in different Chebyshev bases.
+
+Results of `$RES/t5_r3` (2026-12-01, kappa 8, beta_order 8, GEMM moments), worst
+over rings:
 
 | quantity | detector A | detector B |
 |---|---|---|
 | Float64 splits vs Float64 unsplit | <= 6.2e-14 | <= 1.2e-13 |
 | psi sums (Float64), hits | 2.5e-15, exact | 2.1e-15, exact |
 | fault, one chunk dropped (must fail) | 1.0 | 0.64 to 1.0 |
-| Float32 unsplit vs Float64 truth | 3.2e-5 | 5.1e-5 |
-| Float32 splits vs Float64 truth | 9.6e-6 | 7.4e-6 to 2.1e-5 |
+| basis change only (Float64, two beta_max) | 9.6e-6 | 7.3e-6 |
+| Float32 unsplit vs Float64 truth, same basis | 3.2e-5 | 5.1e-5 |
+| Float32 splits vs Float64 truth, same basis | 8.8e-7 to 7.0e-6 | 2.3e-6 to 2.2e-5 |
 | Float32 splits vs Float32 unsplit (reported) | 3.1e-5 to 3.5e-5 | 5.1e-5 to 6.4e-5 |
 
 Chunking is exact to rounding in Float64, and in Float32 the chunked sums are
-closer to the truth than the existing single-pass moments (shorter sums). The
-first run (`$RES/t5`, `logs/t5.log`, exit 1) judged Float32 splits against the
-Float32 unsplit moments with a fixed 1e-5, the T1 draft value; it failed only
-because that reference itself is 3e-5 to 5e-5 off. The rule is now that Float32
-splits are no further from the Float64 truth than the Float32 unsplit moments
-(`t5_float32_max_ratio_to_unsplit = 1.0`); the rerun is `$RES/t5_r2`.
+closer to the truth than the existing single-pass moments (shorter sums), in the
+same basis. History: the first run (`$RES/t5`, exit 1) judged Float32 splits
+against the Float32 unsplit moments with the T1 draft value 1e-5; `$RES/t5_r2`
+compared with a Float64 truth in the other basis; `$RES/t5_r3` is the corrected
+comparison. The Float32 rule (`t5_float32_max_ratio_to_unsplit = 1.0`) is a
+regression condition only.
+
+## Float32 maps against the reference (report only)
+
+`float32_map_check.py` compares single-detector maps from
+`smoke_single_detector.jl` with `precision = "Float32"` with the ducc0 reference
+(epsilon 1e-12) and with the Float64 map of the same setting. At kappa 16 /
+beta_order 16 the truncation is negligible, so the difference is the Float32
+error. Results in `$RES/float32_maps`, relative to the map RMS:
+
+| detector, Stokes | median | 99% | max | max where 1/cond > 0.05 |
+|---|---|---|---|---|
+| A, I | 6.7e-6 | 7.5e-5 | 5.8e-4 | 8.6e-5 |
+| A, Q / U | 1.5e-5 / 6.0e-6 | 3.7e-4 / 9.0e-5 | 2.1e-3 / 1.9e-3 | 3.4e-4 / 2.7e-4 |
+| B, I | 8.0e-6 | 8.4e-5 | 3.1e-4 | 1.7e-4 |
+| B, Q / U | 1.4e-5 / 9.0e-6 | 3.0e-4 / 2.2e-4 | 9.9e-4 / 9.6e-4 | 4.2e-4 / 3.0e-4 |
+
+Normalised by the map maximum instead, the worst values are 0.8e-4 to 1.6e-4 for
+I and 2.6e-4 to 6.0e-4 for Q and U, at kappa 8 / beta_order 8 as well (the kappa 8
+truncation, 1.8e-8, is negligible next to them). Masks agree. No threshold is
+applied: the accuracy the maps need is a science decision.

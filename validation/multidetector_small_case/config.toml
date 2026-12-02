@@ -77,6 +77,17 @@ beta_order = 8
 precision = "Float64"
 rcond = 1e-2              # Scanvolver default; 1/cond(M) <= rcond -> unseen
 
+[t2b]
+# Settings t2b_compare.py requires before it judges anything (Codex review of de2af89).
+# The kappa series runs at beta_order = kappa_series_beta_order, the beta_order series at
+# kappa = beta_order_series_kappa; their corner is the converged setting. The
+# [convolution] setting is required too.
+kappa_series = [4, 6, 8, 12, 16]
+kappa_series_beta_order = 16
+beta_order_series = [3, 4, 6, 8, 12, 16]
+beta_order_series_kappa = 16
+min_series_points = 3
+
 [tolerance]
 # T2a: E_sum path vs per-detector (b_p, M_p) summed then solved. Same algorithm, so rounding only.
 t2a_max_abs_over_max = 1e-10        # max |dm| / max |m_ref|, per Stokes, pixels valid in both
@@ -88,6 +99,9 @@ t2b_reference_epsilon = 1e-10       # ducc0 epsilon, single_precision = false
 # (t2b_compare.py). A single (kappa+4, beta+4) step is not a bound (Codex review).
 t2b_truncation_factor = 3.0
 t2b_floor_over_max = 1e-8
+# litebird_sim.add_convolved_sky on the first samples vs the direct ducc0 call
+# (same arguments, so 0 is expected); t2b_reference.py fails above this.
+t2b_lbs_function_max_rel_diff = 1e-12
 # T4: GPU-generated geometry vs CPU path on the same pointing route.
 t4_angle_abs_rad = 1e-12            # alpha, beta, gamma (Float64); alpha+gamma only where sy < eps
 t4_boundary_margin_rad = 1e-12      # pixel membership may differ only this close to a boundary
