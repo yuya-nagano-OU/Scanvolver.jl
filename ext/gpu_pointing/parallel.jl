@@ -24,6 +24,7 @@ function merge_pointing_shards(paths,output_dir;resume::Bool=false,sky_batch_siz
         block_array==expected_layout || throw(ArgumentError("block layout does not match provenance"))
         blocks=[(first_ring=b[1],last_ring=b[2],first_pixel=b[3],last_pixel=b[4]) for b in eachrow(block_array)]
         owner=zeros(Int,nblocks);ns=size(firstfile["map"],3);np=size(firstfile["map"],1);nd=size(firstfile["hits"],2)
+        verify_hits=haskey(firstfile,"block_hits_verified")
         names=("map","hits","detector_psi2_sum","detector_psi4_sum","weighted_rhs","weight_sum","h2","h4","inverse_condition")
         source_ds=Any[]
         for (i,file) in enumerate(files)
@@ -32,6 +33,12 @@ function merge_pointing_shards(paths,output_dir;resume::Bool=false,sky_batch_siz
             read(file["pixel_blocks"])==block_array || throw(ArgumentError("shard block layout differs"))
             only(read(file["run_state"])) in (1,2,3) || throw(ArgumentError("cannot merge a running shard"))
             done=read(file["block_completed"])
+            haskey(file,"block_hits_verified")==verify_hits || throw(ArgumentError("shard hit-verification formats differ"))
+            if verify_hits
+                checked=read(file["block_hits_verified"])
+                length(checked)==nblocks && all((done.==0).|(checked.==1)) || throw(ArgumentError("shard has an unverified committed block"))
+                size(file["prepass_expected_hits"])==(nblocks,nd) && all(==(1),read(file["prepass_completed"])) || throw(ArgumentError("shard prepass is incomplete"))
+            end
             length(done)==nblocks && all(in((0,1)),done) || throw(ArgumentError("invalid shard completion records"))
             for j in eachindex(done)
                 done[j]==1 || continue
@@ -46,8 +53,18 @@ function merge_pointing_shards(paths,output_dir;resume::Bool=false,sky_batch_siz
         cfg=TOML.parse(provenance)["config"]
         config_path=joinpath(output_dir,"config.toml")
         ispath(config_path) && TOML.parsefile(config_path)!=cfg && throw(ArgumentError("merge config file differs"))
-        writer=open_checkpoint(target,np,nd,ns,blocks,fingerprint,provenance;resume)
+        writer=open_checkpoint(target,np,nd,ns,blocks,fingerprint,provenance;resume,verify_hits)
         writer.state[1]=UInt8(0);done=read(writer.done);resumed=count(==(1),done)
+        if verify_hits
+            for d in 1:nd
+                expected_hits=firstfile["prepass_expected_hits"][:,d]
+                sum(expected_hits)==floor(Int,cfg["detector"][d]["duration_s"]*cfg["scan"]["sampling_rate_hz"]) || throw(ArgumentError("invalid shard prepass sample total"))
+                for file in files
+                    file["prepass_expected_hits"][:,d]==expected_hits || throw(ArgumentError("shards disagree on independent prepass counts"))
+                end
+                store_expected_hits!(writer,d,expected_hits)
+            end
+        end
         if !resume
             targetattrs=HDF5.attributes(writer.file)
             for key in keys(attrs)
@@ -80,6 +97,11 @@ function merge_pointing_shards(paths,output_dir;resume::Bool=false,sky_batch_siz
         for (j,b) in enumerate(blocks)
             (done[j]==1 || owner[j]==0) && continue
             index=owner[j];src=source_ds[index];pixels=b.first_pixel:b.last_pixel
+            if verify_hits
+                actual=vec(sum(src["hits"][pixels,:];dims=1))
+                actual==vec(writer.expected[j,:]) || throw(ArgumentError("shard block $j detector hit counts differ from independent prepass"))
+                sum(actual)==files[index]["block_selected_hits"][j] || throw(ArgumentError("shard block hit record differs from detector hits"))
+            end
             for (dest,name) in ((ds.hits,"hits"),(ds.det_psi2,"detector_psi2_sum"),(ds.det_psi4,"detector_psi4_sum"))
                 dest[pixels,:]=src[name][pixels,:]
             end
@@ -91,7 +113,7 @@ function merge_pointing_shards(paths,output_dir;resume::Bool=false,sky_batch_siz
                 ds.map[pixels,:,skies]=src["map"][pixels,:,skies]
                 ds.rhs[pixels,:,skies]=src["weighted_rhs"][pixels,:,skies]
             end
-            commit_block!(writer,j,files[index]["block_selected_hits"][j],files[index]["block_valid_pixels"][j])
+            commit_block!(writer,j,files[index]["block_selected_hits"][j],files[index]["block_valid_pixels"][j];hit_checked=verify_hits)
         end
         selected=sum(read(writer.hits))
         expected=sum(floor(Int,d["duration_s"]*cfg["scan"]["sampling_rate_hz"]) for d in cfg["detector"])

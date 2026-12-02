@@ -43,7 +43,10 @@ function observation(cfg,det)
     iszero(det["pol_angle_rad"]) || throw(ArgumentError("put the polarization orientation in the detector quaternion"))
     info=DetectorInfo(name=det["name"],sampling_rate_hz=Float64(cfg["scan"]["sampling_rate_hz"]),quat=q,pol_angle_rad=0.0)
     delta=mode=="exact" ? nothing : Float64(cfg["scan"]["delta_time_s"])
-    origin=Float64(get(cfg["scan"],"start_time_simulation_s",use_hwp ? 0.0 : det["start_time_s"]))
+    (mode=="interpolated" || use_hwp) && !haskey(cfg["scan"],"start_time_simulation_s") &&
+        throw(ArgumentError("interpolated scans and HWP require one explicit scan.start_time_simulation_s shared by all detectors"))
+    origin=Float64(get(cfg["scan"],"start_time_simulation_s",det["start_time_s"]))
+    isfinite(origin) || throw(ArgumentError("simulation time origin must be finite"))
     return Observation(scan,inst,info;start_time_s=Float64(det["start_time_s"]),duration_s=Float64(det["duration_s"]),
                        delta_time_s=delta,start_time_simulation_s=origin,hwp=observation_hwp(cfg,det))
 end
@@ -52,6 +55,9 @@ function save_coverage(path,table)
     ispath(path) && error("refusing overwrite $path")
     h5open(path,"w") do f
         f["minimum_pixel"]=table.minimum_pixel;f["maximum_pixel"]=table.maximum_pixel
+        if !isempty(table.expected_hits)
+            f["pixel_block_ends"]=table.pixel_block_ends;f["expected_hits"]=table.expected_hits
+        end
         a=HDF5.attributes(f);a["block_size"]=table.block_size
         a["signature"]=sprint(io->TOML.print(io,table.signature))
     end
@@ -60,7 +66,9 @@ end
 function load_coverage(path)
     return h5open(path,"r") do f
         a=HDF5.attributes(f)
-        CoverageTable(TOML.parse(read(a["signature"])),Int(read(a["block_size"])),read(f["minimum_pixel"]),read(f["maximum_pixel"]))
+        ends=haskey(f,"pixel_block_ends") ? read(f["pixel_block_ends"]) : Int32[]
+        hits=haskey(f,"expected_hits") ? read(f["expected_hits"]) : Int64[]
+        CoverageTable(TOML.parse(read(a["signature"])),Int(read(a["block_size"])),read(f["minimum_pixel"]),read(f["maximum_pixel"]),ends,hits)
     end
 end
 
@@ -188,7 +196,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     setup_started=wall_started
     grid=writer=device_table=rd=nothing;completed=false
     try
-    writer=open_checkpoint(target,12h["nside"]^2,ndet,nsky,work.blocks,fingerprint,provenance;resume)
+    writer=open_checkpoint(target,12h["nside"]^2,ndet,nsky,work.blocks,fingerprint,provenance;resume,verify_hits=true)
     file,ds,run_state=writer.file,writer.ds,writer.state
     done=read(writer.done)
     run_state[1]=UInt8(0)
@@ -223,7 +231,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                 "operators"=>0.0,"beam_input"=>0.0,"sky_input"=>0.0,"sky_cpu_input"=>0.0,"sky_upload"=>0.0,"sky_contraction"=>0.0,"solve"=>0.0,"ringd"=>0.0)
     counts=Dict("prepass_samples"=>0,"generated_samples"=>0,"selected_hits"=>0,"block_metadata_upload_bytes"=>0,
                 "coverage_metadata_bytes"=>0,"cached_metadata_bytes"=>0,"gemm_chunks"=>0,"direct_chunks"=>0,
-                "operator_builds"=>0,"moment_states"=>0,"sky_batch_uploads"=>0,"ringd_builds"=>0)
+                "operator_builds"=>0,"moment_states"=>0,"sky_batch_uploads"=>0,"ringd_builds"=>0,"hit_checks"=>0)
     counts["selected_hits"]=sum(read(writer.hits)[done.==1])
     footprint=Dict("max_pixel_block"=>0,"max_moment_bytes"=>0,"max_operator_sum_bytes"=>0,
                    "max_gemm_workspace_bytes"=>0,"max_geometry_bytes"=>0,"max_sky_batch_count"=>0,"max_sky_bank_bytes"=>0)
@@ -232,18 +240,23 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     start=time();band_records=Any[];last_ringd_ring=0
         for (d,det) in enumerate(dets)
             path=joinpath(output_dir,"coverage_$(d).h5");push!(coverage_paths,path)
-            if selection==:coverage
+            begin # Every partial/full/worker execution receives an independent hit prepass.
                 plan=DevicePlan(observations[d];coordinates=coordinate_system(cfg),max_chunk_samples=chunk_capacity)
                 try
                     if resume && ispath(path)
                         cv=load_coverage(path)
                         cv.signature==scan_signature(plan,grid,1) || throw(ArgumentError("cached coverage does not match this observation"))
                     else
-                        elapsed=@elapsed cv=build_coverage(plan,grid,coverage_block)
+                        elapsed=@elapsed cv=build_coverage(plan,grid,coverage_block;pixel_blocks=work.blocks)
                         timing["coverage"]+=elapsed;save_coverage(path,cv)
                         counts["prepass_samples"]+=plan.nsamples
                     end
-                    bytes=8length(cv.minimum_pixel);counts["coverage_metadata_bytes"]+=bytes
+                    cv.block_size==coverage_block || throw(ArgumentError("coverage time block size differs"))
+                    cv.pixel_block_ends==Int32[b.last_pixel for b in work.blocks] || throw(ArgumentError("coverage hit histogram belongs to another pixel-block plan"))
+                    length(cv.expected_hits)==length(work.blocks) && all(>=(0),cv.expected_hits) && sum(cv.expected_hits)==plan.nsamples ||
+                        throw(ArgumentError("invalid independent prepass hit histogram"))
+                    store_expected_hits!(writer,d,cv.expected_hits)
+                    bytes=8length(cv.minimum_pixel)+12length(cv.expected_hits);counts["coverage_metadata_bytes"]+=bytes
                     if counts["cached_metadata_bytes"]+bytes<=metadata_budget
                         cached[d]=cv;counts["cached_metadata_bytes"]+=bytes
                     end
@@ -291,7 +304,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                             [view(ids,i:min(i+chunk_capacity÷coverage_block-1,length(ids))) for i in 1:(chunk_capacity÷coverage_block):length(ids)] :
                             [i:min(i+chunk_capacity-1,plan.nsamples) for i in 1:chunk_capacity:plan.nsamples]
                         for batch in batches
-                            elapsed=@elapsed chunk=selection==:coverage ? geometry_blocks(plan,grid,batch,coverage_block) : geometry_chunk(plan,grid,batch)
+                            elapsed=@elapsed chunk=selection==:coverage ? geometry_blocks(plan,grid,batch,cv.block_size) : geometry_chunk(plan,grid,batch)
                             timing["geometry"]+=elapsed;counts["generated_samples"]+=length(chunk.pixel)
                             selection==:coverage && (counts["block_metadata_upload_bytes"]+=4length(batch))
                             footprint["max_geometry_bytes"]=max(footprint["max_geometry_bytes"],sum(sizeof,values(chunk))+4)
@@ -306,9 +319,14 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                             finally;free_chunk!(chunk);end
                         end
                         if component_number==1
-                        hits=Array(state.hits);ds.hits[pixels,d]=hits
+                        hits=Array(state.hits)
+                        sum(hits)==writer.expected[band_number,d] || error("pixel block $band_number detector $d missed samples: actual=$(sum(hits)), expected=$(writer.expected[band_number,d])")
+                        counts["hit_checks"]+=1
+                        ds.hits[pixels,d]=hits
                         ds.det_psi2[pixels,d]=Array(state.psi2);ds.det_psi4[pixels,d]=Array(state.psi4)
-                        mode==:constant && @assert Array(state.sums[1,1,mp.kappa+1,mp.nmax+1,:])==Complex{T}.(hits)
+                        if mode==:constant
+                            Array(state.sums[1,1,mp.kappa+1,mp.nmax+1,:])==Complex{T}.(hits) || error("constant raw moment differs from integer hit counts")
+                        end
                         w_sum .+= weights[d].*state.hits;h2_sum .+=weights[d].*state.psi2;h4_sum .+=weights[d].*state.psi4
                         end
                         elapsed=@elapsed begin
@@ -406,7 +424,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
             finally
                 CUDA.synchronize();foreach(CUDA.unsafe_free!,owned)
             end
-            commit_block!(writer,band_number,counts["selected_hits"]-selected_before,valid_pixels-valid_before)
+            commit_block!(writer,band_number,counts["selected_hits"]-selected_before,valid_pixels-valid_before;hit_checked=true)
             done[band_number]=1
             progress_callback===nothing || progress_callback((;block=band_number,first_pixel,last_pixel))
             reclaim_per_band && CUDA.reclaim()
@@ -416,7 +434,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
         end
         complete=all(==(1),done)
         expected_samples=sum(obs.n_samples for obs in observations)
-        complete && @assert counts["selected_hits"]==expected_samples
+        complete && counts["selected_hits"]!=expected_samples && error("selected hit total differs from all observation samples")
         run_state[1]=UInt8(complete ? 1 : 3)
         HDF5.flush(file)
         wall=time()-wall_started

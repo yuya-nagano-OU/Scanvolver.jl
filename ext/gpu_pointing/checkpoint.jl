@@ -1,6 +1,6 @@
 module PointingCheckpoints
 using HDF5,SHA,TOML,Scanvolver
-export open_checkpoint,close_checkpoint!,commit_block!,run_fingerprint
+export open_checkpoint,close_checkpoint!,commit_block!,run_fingerprint,store_expected_hits!
 
 "Hash actual input bytes and numerical source, independent of file timestamps."
 function run_fingerprint(cfg,input_dir,blocks,settings)
@@ -32,8 +32,11 @@ struct CheckpointWriter{D}
     done::HDF5.Dataset
     hits::HDF5.Dataset
     valid::HDF5.Dataset
+    expected::Union{Nothing,HDF5.Dataset}
+    verified::Union{Nothing,HDF5.Dataset}
+    prepass::Union{Nothing,HDF5.Dataset}
 end
-function open_checkpoint(path,npix,ndet,nsky,blocks,fingerprint,provenance;resume=false)
+function open_checkpoint(path,npix,ndet,nsky,blocks,fingerprint,provenance;resume=false,verify_hits::Bool=false)
     present=ispath(path)
     present && !resume && throw(ArgumentError("output already exists; explicit resume is required"))
     !present && resume && throw(ArgumentError("cannot resume missing output"))
@@ -56,6 +59,12 @@ function open_checkpoint(path,npix,ndet,nsky,blocks,fingerprint,provenance;resum
             file["block_completed"]=zeros(UInt8,length(blocks))
             file["block_selected_hits"]=zeros(Int64,length(blocks))
             file["block_valid_pixels"]=zeros(Int64,length(blocks))
+            if verify_hits
+                created=create_dataset(file,"prepass_expected_hits",Int64,(length(blocks),ndet);chunk=(min(1024,length(blocks)),1));close(created)
+                file["prepass_completed"]=zeros(UInt8,ndet)
+                file["block_hits_verified"]=zeros(UInt8,length(blocks))
+                attrs["hit_verification"]="independent full-scan prepass, exact integer per-detector/per-pixel-block counts"
+            end
         end
         dataset(name,T,dims;kwargs...)=keep(present ? file[name] : create_dataset(file,name,T,dims;kwargs...))
         ds=(map=dataset("map",Float64,(npix,3,nsky);chunk=(min(1024,npix),3,min(nsky,8)),fill_value=NaN),
@@ -73,14 +82,42 @@ function open_checkpoint(path,npix,ndet,nsky,blocks,fingerprint,provenance;resum
         hits=keep(file["block_selected_hits"]);valid=keep(file["block_valid_pixels"])
         length(done)==length(hits)==length(valid)==length(blocks) || throw(DimensionMismatch("invalid checkpoint block records"))
         all(in((0,1)),read(done)) || throw(ArgumentError("invalid block completion code"))
-        return CheckpointWriter(file,ds,state,done,hits,valid)
+        verify_hits && !haskey(file,"prepass_expected_hits") && throw(ArgumentError("missing prepass verification records"))
+        expected=verified=prepass=nothing
+        if haskey(file,"prepass_expected_hits")
+            expected=keep(file["prepass_expected_hits"]);verified=keep(file["block_hits_verified"]);prepass=keep(file["prepass_completed"])
+            size(expected)==(length(blocks),ndet) && length(verified)==length(blocks) && length(prepass)==ndet || throw(DimensionMismatch("invalid hit-verification records"))
+            flags=read(verified)
+            all(in((0,1)),flags) && all(in((0,1)),read(prepass)) || throw(ArgumentError("invalid hit-verification flags"))
+            all((read(done).==0).|(flags.==1)) || throw(ArgumentError("committed block has no independent hit verification"))
+        end
+        return CheckpointWriter(file,ds,state,done,hits,valid,expected,verified,prepass)
     catch
         foreach(close,handles);close(file);rethrow()
     end
 end
 
 "Commit only after all maps and statistics in this block have reached HDF5."
-function commit_block!(writer,index,hits,valid)
+function store_expected_hits!(writer,detector,hits)
+    writer.expected===nothing && throw(ArgumentError("checkpoint has no independent hit verification"))
+    length(hits)==size(writer.expected,1) && all(>=(0),hits) || throw(ArgumentError("invalid prepass counts"))
+    if writer.prepass[detector]==1
+        writer.expected[:,detector]==hits || throw(ArgumentError("saved prepass counts changed during resume or merge"))
+    else
+        writer.expected[:,detector]=hits
+        HDF5.flush(writer.file)
+        writer.prepass[detector]=UInt8(1);HDF5.flush(writer.file)
+    end
+    nothing
+end
+
+function commit_block!(writer,index,hits,valid;hit_checked::Bool=false)
+    if writer.verified!==nothing
+        hit_checked || throw(ArgumentError("pixel block must pass independent hit verification before commit"))
+        all(==(1),read(writer.prepass)) || throw(ArgumentError("prepass is incomplete"))
+        sum(writer.expected[index,:])==hits || throw(ArgumentError("block hit total differs from independent prepass"))
+        writer.verified[index]=UInt8(1)
+    end
     writer.hits[index]=hits;writer.valid[index]=valid
     HDF5.flush(writer.file)
     writer.done[index]=UInt8(1)
@@ -89,6 +126,7 @@ end
 function close_checkpoint!(writer)
     foreach(close,values(writer.ds))
     foreach(close,(writer.state,writer.done,writer.hits,writer.valid))
+    for d in (writer.expected,writer.verified,writer.prepass);d===nothing || close(d);end
     close(writer.file)
 end
 end
