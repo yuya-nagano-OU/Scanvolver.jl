@@ -2,7 +2,7 @@ module GPURawMoments
 
 using CUDA, Scanvolver
 const SV=Scanvolver
-export RawMomentState, add_chunk!, free!, workspace_bytes
+export RawMomentState, RawMomentBatch, add_chunk!, free!, workspace_bytes, reset_batch!
 
 mutable struct RawMomentState{T}
     plan::ScanMomentPlan{T}
@@ -213,5 +213,7 @@ function add_chunk!(state::RawMomentState{T},chunk;method=:auto,workspace_limit=
         foreach(CUDA.unsafe_free!,owned)
     end
 end
+
+include("gpu_hwp_batch.jl")
 
 end
