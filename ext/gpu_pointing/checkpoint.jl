@@ -52,7 +52,17 @@ function open_checkpoint(path,npix,ndet,nsky,blocks,fingerprint,provenance;resum
     present=ispath(path)
     present && !resume && throw(ArgumentError("output already exists; explicit resume is required"))
     !present && resume && throw(ArgumentError("cannot resume missing output"))
-    file=h5open(path,present ? "r+" : "w");handles=HDF5.Dataset[]
+    if present
+        # Even opening a damaged HDF5 file in r+ can truncate its tail on
+        # close. Reject incompatible/corrupt checkpoints before a write open.
+        inspected=_open_checkpoint(path,npix,ndet,nsky,blocks,fingerprint,provenance;present,verify_hits,read_only=true)
+        close_checkpoint!(inspected)
+    end
+    _open_checkpoint(path,npix,ndet,nsky,blocks,fingerprint,provenance;present,verify_hits)
+end
+
+function _open_checkpoint(path,npix,ndet,nsky,blocks,fingerprint,provenance;present::Bool,verify_hits::Bool,read_only::Bool=false)
+    file=h5open(path,present ? (read_only ? "r" : "r+") : "w");handles=HDF5.Dataset[]
     keep(d)=(push!(handles,d);d)
     try
         attrs=HDF5.attributes(file)
