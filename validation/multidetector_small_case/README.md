@@ -435,7 +435,89 @@ controls at 16/16: `no_2f` 0.169, `transpose` 0.327, `phase_sign` 2.08,
 `opposite_rotation` 2.07. All eight fix checks behave as expected, and the originals'
 sha256 is unchanged. Not covered: whether the table's angle and phase conventions match
 litebird_sim's `hwp_harmonics` (Patanchon et al., angle rho - phi); the docs call eta
-"the paper's rho - psi".
+"the paper's rho - psi". Checked on 2026-12-03 in `hwp_convention_lbs/`.
+
+## `hwp_convention_lbs/`: the 0f/2f/4f table conventions against litebird_sim (2026-12-03)
+
+`t2b_hwp_fourier/` compared Scanvolver with references built on the same documented
+table formula and on `MuellerConvolver`'s matrix convention. It could therefore not tell
+whether the formula's angles and phases are those of litebird_sim's own 0f/2f/4f code
+(`hwp_harmonics`, Patanchon et al.), nor whether `MuellerConvolver`'s matrix means what
+both sides assume (rows are outputs, rotated as R(-alpha) M R(alpha)). Both are checked
+here without Scanvolver, on the CPU of penzias2, with litebird_sim 0.18.0 and healpy
+1.20.1 (the `lbs_subpix` environment) and the `fourier` and `fourier_ideal` tables of
+`$RES/t2b_hwp_fourier/config.toml`.
+
+- `convention_check.py FOURIER_CONFIG OUT_JSON`, two parts:
+  - A. `MuellerConvolver` with a delta beam (`gauss_beam_to_alm`, fwhm 0, lmax 24,
+    kmax 2) and a sky band-limited to lmax 24, at 4,000 nside-64 pixel centres with
+    random psi and alpha, against the pencil model d = (1,1,0) R(-alpha) M R(alpha)
+    R(psi) s, for the identity, a random M and the nine unit matrices E_ab, and against
+    the same model with M transposed (must fail). Two skies: one with T power at
+    ell < 2, and the same sky without it.
+  - B. litebird_sim's kernel `hwp_harmonics.mueller_methods.compute_signal_for_one_detector`
+    (the function `fill_tod_with_hwp_harmonics` calls),
+    d = p(xi - phi)^T T(rho - phi) R(psi + phi) s with p(x) = (1, cos 2x, sin 2x),
+    xi = `pol_angle_rad`, phi = the detector's azimuth in the focal plane, psi = the
+    pointing angle and rho = the HWP angle, against Scanvolver's documented pencil model
+    d = (1,1,0) M(eta) R(psi_B) s with psi_B = psi + xi and eta = rho - xi, on 20,000
+    random samples. Seven (xi, phi) pairs, three of them with xi = phi. The table is used
+    unchanged, and moved to the beam frame, R(d) T(eta + d) R(-d) with d = xi - phi,
+    written again as a 0f/2f/4f table by a 64-point FFT. Negative controls at
+    xi = phi = 0: phase sign, transpose, eta = -rho, eta = 2 rho, psi_B = -psi. Other
+    angle mappings at xi = 0.6, phi = 0.
+- `convention_check_v1.py`: the first version, part A with the first sky only. Its I -> P
+  errors (4.9e-2) were traced to the sky's ell < 2 by the second sky of the current
+  version. Kept with its output.
+
+```bash
+O=$RES/claude_hwp_convention_20261203
+mkdir -p $O/scripts $O/logs
+cp $D/hwp_convention_lbs/*.py $O/scripts/
+cd $O
+/home/penzias/anaconda3/envs/lbs_subpix/bin/python -I scripts/convention_check.py \
+  $RES/t2b_hwp_fourier/config.toml convention_check.json > logs/convention_check.log 2>&1
+# v1 likewise: convention_check_v1.json, logs/convention_check_v1.log
+```
+
+Errors are max|d_a - d_b| / max|d_b|. Part B, litebird_sim's kernel against Scanvolver's
+model:
+
+| table | xi = phi, same table | xi != phi, same table | xi != phi, beam-frame table |
+|---|---:|---:|---:|
+| `fourier` | 3.1-4.3e-16 | 2.9-5.3e-2 | 5.3-7.5e-16 |
+| `fourier_ideal` | 2.1-2.2e-16 | 2.6-6.2e-16 | 5.0-5.9e-16 |
+
+The beam-frame table has no other harmonics (4.9e-16), reproduces R(d) T(eta + d) R(-d)
+within 3.5e-15, and differs from the original by 2.2-3.3e-2 for `fourier` and by 3.4e-16
+for the ideal table. Negative controls for `fourier`: phase sign and eta = -rho 0.574,
+eta = 2 rho 0.500, psi_B = -psi 0.549, transpose 0.056 (the ideal table is symmetric, so
+its transpose agrees, 2.1e-16). At xi = 0.6, phi = 0, eta = rho - phi with
+psi_B = psi + phi, and eta = rho with psi_B = psi, are both 0.345 off.
+
+Part A, `MuellerConvolver` against the pencil model (max over the 12 matrices; transposed:
+the random M and the six off-diagonal E_ab):
+
+| sky | as assumed | transposed |
+|---|---:|---:|
+| T at ell < 2 removed | 4.7e-13 | 1.08-1.46 |
+| with T at ell < 2 | 4.7e-13, except I -> Q, U 4.9e-2 (random M 1.2e-2) | 1.08-1.47 |
+
+`MuellerConvolver`'s I -> P leakage omits the sky's ell < 2, the "shifted" model of
+`t2b_hwp_lowell/`; otherwise its matrix means what both sides assume.
+
+Conclusions:
+
+- For a detector with xi = phi, the table formula and litebird_sim's kernel agree to
+  rounding with eta = rho - xi and psi_B = psi + xi, i.e. `hwp_angle_offset_rad` = -xi.
+  The docs' "the paper's rho - psi" means this eta.
+- For xi != phi, litebird_sim's table belongs in the beam frame as R(d) T(eta + d) R(-d),
+  d = xi - phi: again a 0f/2f/4f table, but a different one per detector (2-3% here).
+  The ideal HWP is invariant, which is why T2b-HWP could not see this.
+- Finding (P3): `ext/gpu_pointing/hwp_config.jl:37` (Codex commit `2ef4c5d`) passes the one `[hwp]` table to all
+  detectors, and per detector only `hwp_angle_offset_rad` can be set. A focal plane needs
+  per-detector tables (or the transform from xi and phi), and detectors may share a beam
+  group only if their tables are equal too.
 
 ## Reviews of the GPU on-the-fly code (Codex)
 
