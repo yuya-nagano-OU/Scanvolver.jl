@@ -94,6 +94,7 @@ Claudeの物理的に複製済みの古いbeam variantは事故状態の再現�
 - branch：`codex/fix-monopole-response-20261203`（基点`2ef4c5d`）
 - 結果：`/home/penzias/scanvolver_monopole_results_20261203`
 - 事故状態の再現：`baseline/k8_b8/maps.h5`
+- 事故状態の独立した入力コピー：`baseline_inputs/`。設定は`config_snapshot.toml`。
 - 正しい独立入力：`corrected_inputs/`
 - 正しい入力での新旧経路：`corrected_routes/`、理想HWP：`ideal/`
 - 解析：`monopole_analysis.json`、監査：`audit.json`
@@ -102,3 +103,30 @@ Claudeの物理的に複製済みの古いbeam variantは事故状態の再現�
 数値本体のsrc/ext/Project.tomlは`2ef4c5d`から変更していない。変更は検証のコピー処理、独立fixture、解析と修復手順。
 push・マージは行っていない。原因の切り分けと再発防止の修正はClaudeの独立確認待ち。
 2048検出器でのFloat32グループ和、大規模HDF5のI/O中断、その他の公開API・本番規模の検証は別の未解決項目。
+
+## 再検証
+
+保存した事故状態の入力を読み、新しい出力先に独立fixtureを作って再実行する。
+`baseline_runner.jl`は、事故状態の再現で使用したClaudeの公開入口呼出しスクリプトを保存したもの。
+
+```sh
+cd /home/penzias/scanvolver_monopole_20261203
+MONO_SAVED=/home/penzias/scanvolver_monopole_results_20261203
+MONO_NEW=/home/penzias/scanvolver_monopole_recheck_NEW
+MONO_JULIA=/home/penzias/.juliaup/bin/julia
+MONO_PYTHON=/home/penzias/anaconda3/envs/lbs_subpix/bin/python
+
+$MONO_PYTHON -I validation/gpu_pointing_geometry/prepare_monopole_fixture.py \
+  "$MONO_SAVED/baseline_inputs" "$MONO_NEW/corrected_inputs"
+env CUDA_VISIBLE_DEVICES=0 $MONO_JULIA -t 4 --project=validation/gpu_pointing_geometry \
+  "$MONO_SAVED/baseline_runner.jl" "$MONO_SAVED/config_snapshot.toml" \
+  "$MONO_SAVED/baseline_inputs" "$MONO_NEW/baseline" 0 k8_b8
+env CUDA_VISIBLE_DEVICES=0 $MONO_JULIA -t 4 --project=validation/gpu_pointing_geometry \
+  validation/gpu_pointing_geometry/run_monopole_routes.jl \
+  "$MONO_SAVED/config_snapshot.toml" "$MONO_NEW/corrected_inputs" "$MONO_NEW/corrected_routes"
+env CUDA_VISIBLE_DEVICES=0 $MONO_JULIA -t 4 --project=validation/gpu_pointing_geometry \
+  validation/gpu_pointing_geometry/run_ideal_monopole.jl \
+  "$MONO_SAVED/config_snapshot.toml" "$MONO_NEW/corrected_inputs" "$MONO_NEW/ideal"
+$MONO_PYTHON -I validation/gpu_pointing_geometry/analyze_monopole.py \
+  "$MONO_NEW" "$MONO_SAVED/baseline_inputs"
+```
