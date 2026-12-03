@@ -359,6 +359,84 @@ monopole is off by a few 1e-9, at every setting:
 
 Results in `$RES/t2b_hwp_lowell`.
 
+**Correction (2026-12-03): the monopole error above is not Scanvolver's.** Codex's
+fault-injection test (`test_banks.jl`, 2026-12-01 23:05) wrote through a symlink into
+the shared inputs: detector A's `blm_teb` T b_00 and sky 0's T a_00 each got + 1e-9.
+Scanvolver reads `blm_teb`, the references read `blm_teb_mmax`, so only Scanvolver saw
+A's monopole gain 3.5e-9 too high. `make_beam_variants.py` here changed only
+`blm_teb_mmax`, so Scanvolver never saw the beam variants. On the repaired inputs the
+monopole-only error is 2.3e-13 and the HWP agreement 1.9-4.3e-11; `full_sum` is still
+right. See `review_monopole/`.
+
+## `t2b_hwp_fourier/`: T2b-HWP with 0f/2f/4f focal-plane tables (2026-12-03)
+
+T2b-HWP checked only the ideal HWP written as a 0f/4f table. Here a non-ideal table
+with 2f terms in all nine IQU elements (`scan.hwp = "fourier"`; `docs/hwp_convolution.md`:
+M_ij(eta) = M0f_ij + A2_ij cos(2 eta + phi2_ij) + A4_ij cos(4 eta + phi4_ij), in the
+focal-plane frame, rows are outputs). Code under test: Codex commit `2ef4c5d`
+(`/home/penzias/scanvolver_gpu_float32_groups_20261202`; the numerics are those of
+`eca264a`), GPU 0, the T1 inputs (read after the 2026-12-03 repair, see
+`review_monopole/`) and the HWP angles of `$RES/t2b_hwp/angles`. The scripts ran from
+`$RES/t2b_hwp_fourier/scripts/`, where these files were copied.
+
+litebird_sim's beam-convolving `MuellerConvolver` takes only a fixed matrix rotated by
+alpha; its 0f/2f/4f code (`hwp_harmonics`) samples maps at the pointing, without a
+beam. The reference therefore uses the linearity of the TOD in the focal-plane Mueller
+matrix: d(t) = sum_ab M_ab(eta_t) d_ab(t), with d_ab the TOD of the unit matrix E_ab
+through `MuellerConvolver` at alpha = 0 and M_ab(eta_t) the documented formula at each
+sample. Scanvolver's split into five static matrices is not used.
+
+- `make_fourier_config.py CONFIG OUT_CONFIG`: the `[t2b_hwp_fourier]` section. Cases
+  `fourier` (the non-ideal table), `fourier_rotating` (the non-ideal matrix of T2b-HWP
+  rotated, R(-eta) M R(eta), written as a table by a 64-point FFT: other harmonics
+  1.7e-16, rotation reproduced within 2.4e-15) and `mueller` (the same matrix as a
+  rotating matrix), at kappa / beta_order 8/8, 12/12, 16/16, and the tolerances.
+- `t2b_hwp_fourier_reference.py CONFIG INPUT_DIR ANGLES_DIR OUTPUT_DIR`: the references
+  and the negative controls `no_2f`, `phase_sign`, `transpose` (from the table) and
+  `opposite_rotation` (from the rotating matrix). Self-checks: the combination built for
+  R(-eta) M R(eta) equals `MuellerConvolver(M, alpha = eta)` within 1.2e-15 and the
+  opposite rotation is 0.53 off; the table formula reproduces the rotation within
+  1.6e-15. Binning as in T2b-HWP.
+- `t2b_hwp_fourier_run.jl CONFIG INPUT_DIR OUTPUT_DIR [DEVICE]`: the nine Scanvolver runs.
+- `t2b_hwp_fourier_compare.py CONFIG REFERENCE_DIR RUNS_DIR OUTPUT_JSON`: preconditions
+  (the required reference checks, both references and the four negative controls with
+  their models, complete runs with the expected hits), then masks, convergence (1e-8 at
+  16/16), monotonicity, `fourier_rotating` against `mueller` (1e-10) and the negative
+  controls (> 1e-3). Exit 1 on any failure.
+- `run_fourier.sh [DEVICE]`: all of the above; exit 1 at the first failed step.
+- `before_review_fix_20261203/`: `run_fourier.sh` and the compare script before Codex's
+  review, which found two P2: the wrapper ignored failures of the run and compare steps,
+  and the compare script passed when negative controls were missing. `compare.json` was
+  written by this version; the fixed version writes the identical JSON.
+- `fixcheck.sh OUT_DIR`: the fixes on independent copies: the real data, four damaged
+  references (all controls removed, one removed, a wrong model, a missing summary check)
+  and the wrapper with a failing run step, a failing compare step and a clean run.
+
+```bash
+O=$RES/t2b_hwp_fourier
+mkdir -p $O/scripts $O/logs
+cp -r $D/t2b_hwp_fourier/. $O/scripts/
+cd $O
+scripts/run_fourier.sh 0 > logs/run.log 2>&1
+bash scripts/fixcheck.sh $O/fixcheck_20261203 > logs/fixcheck.log 2>&1
+```
+
+Max over skies and Stokes of max|dm| / max|m_ref|; masks equal (9,761 valid pixels),
+hits 11,232,000. `compare.json` passes.
+
+| case | 8/8 | 12/12 | 16/16 |
+|---|---:|---:|---:|
+| `fourier` | 2.91e-8 | 1.51e-12 | 3.54e-13 |
+| `fourier_rotating` | 2.91e-8 | 1.47e-12 | 3.70e-13 |
+| `mueller` | 2.91e-8 | 1.47e-12 | 3.73e-13 |
+
+`fourier_rotating` against `mueller` (Scanvolver against itself): 2.1-3.4e-15. Negative
+controls at 16/16: `no_2f` 0.169, `transpose` 0.327, `phase_sign` 2.08,
+`opposite_rotation` 2.07. All eight fix checks behave as expected, and the originals'
+sha256 is unchanged. Not covered: whether the table's angle and phase conventions match
+litebird_sim's `hwp_harmonics` (Patanchon et al., angle rho - phi); the docs call eta
+"the paper's rho - psi".
+
 ## Reviews of the GPU on-the-fly code (Codex)
 
 Scripts Claude used to review Codex's GPU on-the-fly pipeline, kept byte for byte as
@@ -568,3 +646,92 @@ with `eltype(state.sums)` at `ext/gpu_pointing/on_the_fly.jl:315`, one detector 
 a time at `:358`), and the `e^{2i psi}` moments cancel between detectors of different
 orientation. A Float64 group sum is the suggested fix. Wall time at 2048 detectors:
 Float64 grouped 438.6 s, Float32 individual 231.7 s, Float32 grouped 88.3 s.
+
+### `review_monopole/`: check of Codex's monopole diagnosis, Codex commit `1bbe5d6` (2026-12-03)
+
+Codex traced the monopole error of `t2b_hwp_lowell/` to the inputs
+(`/home/penzias/scanvolver_monopole_20261203`, branch
+`codex/fix-monopole-response-20261203`; results and the inputs before the repair in
+`/home/penzias/scanvolver_monopole_results_20261203`). Code under test: `eca264a`, the
+checkout used on 2026-12-02 (`/home/penzias/scanvolver_gpu_p3_checks_20261202`; `src`,
+`ext` and `Project.toml` are the same at `2ef4c5d` and `1bbe5d6`), GPU 1. The scripts ran
+from `$RES/claude_monopole_check_20261203/scripts/`, where these files were copied.
+
+- `check_inputs.py BACKUP_DIR CURRENT_DIR`: every dataset and attribute of `sky_alm.h5`
+  and `beam_alm.h5` before and after the repair, `blm_teb` against `blm_teb_mmax`, the
+  sky a_lm at l < 2 and b_00 against 1/sqrt(4 pi). Reads only.
+- `make_injection_inputs.py MONOPOLE_INPUT_DIR BACKUP_BEAM OUT_ROOT`: independent copies of
+  the 2026-12-02 monopole-only sky with the repaired beam (`consistent`) and with A's
+  `blm_teb` T b_00 + 1e-9 (`a_b00_plus_1e-9`, equal element by element to the backup).
+- `compare_incident.py ORIGINAL_RUN INJECTED_RUN CONSISTENT_RUN`: maps and right-hand
+  sides of both against the 2026-12-02 run.
+- `make_beam_variants.py`: as in `t2b_hwp_lowell/`, but changing `blm_teb` and
+  `blm_teb_mmax` alike and checking that they agree before and after.
+- `rerun.sh [DEVICE]`: the reproduction (no HWP, 8/8), then the whole `t2b_hwp_lowell/`
+  check on the repaired inputs with its committed scripts and the fixed beam variants.
+- `normalisation.py LABEL=RUN_DIR:REF_H5:DATASET ...`: the same errors divided by
+  max |ref_k| and by max |ref_T|.
+
+```bash
+O=$RES/claude_monopole_check_20261203
+mkdir -p $O/scripts $O/logs
+cp $D/review_monopole/* $O/scripts/
+cd $O
+$P -I scripts/check_inputs.py /home/penzias/scanvolver_monopole_results_20261203/original_inputs_before_repair $RES/inputs > logs/check_inputs.json
+scripts/rerun.sh 1 > logs/rerun.log 2>&1
+cd $RES
+$P -I $O/scripts/normalisation.py \
+  T1_noHWP=review_p2/regression/otf/k16_b16:t2b_r2/reference_eps1e-12/t2b_reference.h5:combined \
+  T1_ideal=t2b_hwp/runs/ideal_k16_b16:t2b_hwp/reference/t2b_hwp_reference.h5:ideal/combined \
+  T1_mueller=t2b_hwp/runs/mueller_k16_b16:t2b_hwp/reference/t2b_hwp_reference.h5:mueller/combined \
+  lowell_noHWP=$O/lowell/otf/k16_b16:$O/lowell/reference/t2b_reference.h5:combined \
+  lowell_ideal=$O/lowell/hwp_runs/ideal_k16_b16:$O/lowell/hwp_reference/t2b_hwp_lowell_reference.h5:ideal/combined \
+  lowell_mueller=$O/lowell/hwp_runs/mueller_k16_b16:$O/lowell/hwp_reference/t2b_hwp_lowell_reference.h5:mueller/combined \
+  lowell_full_sum=$O/lowell/hwp_runs/mueller_full_sum_k16_b16:$O/lowell/hwp_reference/t2b_hwp_lowell_reference.h5:mueller_full_sum/combined \
+  > $O/logs/normalisation.txt
+```
+
+The diagnosis holds, and the monopole P2 of `t2b_hwp_lowell/` is withdrawn.
+
+- Inputs: only two elements changed (A's `blm_teb` T b_00 0.28209479177387814 ->
+  0.28209479277387817, sky 0's T a_00 0 -> 1e-9), and the repair undid exactly these.
+  After it, `blm_teb` equals `blm_teb_mmax` everywhere, b_00 = 1/sqrt(4 pi) for both
+  detectors and both datasets, and both skies are zero at l < 2.
+- Cause: `test_banks.jl` (`2ef4c5d`) line 36 used Julia's default `cp`, which copied the
+  symlinks of `own_inputs/` (2026-12-01 23:05, pointing at `$RES/inputs`); lines 41 and 45
+  then added 1e-9 through them. Scanvolver reads `blm_teb`
+  (`ext/gpu_pointing/beam_bank.jl:52`), the references read `blm_teb_mmax`.
+- Reproduction, monopole only, no HWP, 8/8, exact map T = a_00 b_00, Q = U = 0:
+
+| beam | mean T / (a_00 b_00) - 1 | (max - min) / mean T | max abs Q / T | max abs U / T |
+|---|---:|---:|---:|---:|
+| 2026-12-02 run | +1.30e-9 | 5.31e-9 | 3.47e-9 | 2.81e-9 |
+| `a_b00_plus_1e-9` | +1.30e-9 | 5.31e-9 | 3.47e-9 | 2.81e-9 |
+| `consistent` | +4.4e-16 | 1.7e-14 | 1.1e-14 | 5.8e-15 |
+
+  `a_b00_plus_1e-9` against the 2026-12-02 run: maps 6.6e-15 / 8.4e-15 / 4.0e-15 of
+  max |T|, right-hand side 4.5e-16. `consistent` against it: 4.47e-9 and 7.46e-10, the
+  reported error itself.
+- `t2b_hwp_lowell/` on the repaired inputs (`lowell/`): with HWP 4.1e-11 (ideal),
+  4.3e-11 (mueller), 1.9e-11 (full_sum), down from 6.6e-9, 6.8e-9, 4.9e-9; the
+  mismatched pairs 2.6, 1.2, 1.9 and the leakage alone 1.0-1.4e-12 as before;
+  `hwp_compare.json` passes. Monopole only 2.3e-13 (was 4.47e-9), dipole only 1.8e-13.
+  Monopole flatness 1.3-1.6e-14 with all three beams; b_00-only right-hand side 8.4e-16
+  (was 7.5e-10).
+- The HWP-free T2b still exceeds 5e-12 (1.35e-11), because errors are divided by each
+  Stokes map's own maximum and T is 68 x Q here (4 x in T1). Divided by max |T| it is
+  1.6-2.1e-13, the level of T1 (`logs/normalisation.txt`):
+
+| comparison | T / Q / U error over max abs T | max abs T / max abs Q |
+|---|---|---:|
+| T1, no HWP | 9.4e-13 / 9.2e-14 / 1.3e-13 | 3.9 |
+| ell < 2, no HWP | 1.6e-13 / 2.1e-13 / 1.6e-13 | 68 |
+| T1, ideal HWP | 8.9e-14 / 8.8e-14 / 8.4e-14 | 4.1 |
+| ell < 2, ideal HWP | 2.3e-13 / 5.4e-13 / 2.9e-13 | 75 |
+
+  The rest is the reference's precision: its monopole TOD is flat only within 9.4e-13
+  (epsilon 1e-12), while Scanvolver's monopole map is exact within 1.7e-14. The 5e-12
+  threshold was not changed.
+- Codex's fix: numerics unchanged; every writable fault-injection copy now uses
+  `follow_symlinks=true` with an inode check; the remaining symlinks are read only.
+  The shared inputs' sha256 was the same before and after these runs.
