@@ -150,6 +150,26 @@ function detector_groups(order,beam_indices,group_beams)
     groups
 end
 
+# Detector moments keep the configured precision; only their weighted sum
+# across a shared-beam group uses Float64. Reuse the last detector's storage
+# for the single conversion back to operator precision, outside the l loop.
+function add_group_moments!(aggregates,states,weight)
+    for (aggregate,state) in zip(aggregates,states)
+        aggregate .+= Float64(weight).*state.sums
+    end
+    nothing
+end
+function operator_group_moments!(states,aggregates)
+    isempty(aggregates) && return [state.sums for state in states]
+    if eltype(first(aggregates))!=eltype(first(states).sums)
+        for (state,aggregate) in zip(states,aggregates)
+            state.sums .= aggregate
+        end
+        return [state.sums for state in states]
+    end
+    aggregates
+end
+
 function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_block::Int=128,
                        chunk_capacity::Int=1<<18,l_tile::Int=8,device::Int=0,
                        selection::Symbol=:coverage,detector_order=collect(eachindex(cfg["detector"])),
@@ -189,7 +209,8 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     all(i->1<=i<=beam_bank.nbeam,beam_indices) || throw(ArgumentError("invalid beam index"))
     groups=detector_groups(detector_order,beam_indices,group_beams)
     mode_limit=use_hwp ? (cfg["scan"]["hwp"]=="ideal" ? 3 : 5) : 1
-    moment_buffers=mode_limit*(any(g->length(g)>1,groups) ? 2 : 1)
+    group_moment_buffers=any(g->length(g)>1,groups) ? mode_limit : 0
+    moment_buffers=mode_limit+group_moment_buffers
     physical_cp=cp
     beam_cache=PreparedBeamCache(beam_bank,physical_cp,cfg;precision=T,budget=beam_cache_budget)
     cp=SV._geometry_params(physical_cp,get_beam!(beam_cache,first(beam_indices)))
@@ -197,7 +218,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     available_budget=floor(Int,0.8*SV._available_device_bytes())
     device_budget_bytes=device_budget_bytes>0 ? min(device_budget_bytes,available_budget) : available_budget
     work=plan_pixel_blocks(cp,mp;band_rings,max_pixels,budget_bytes=device_budget_bytes,
-                           chunk_capacity,l_tile,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,verify_hits=true)
+                           chunk_capacity,l_tile,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true)
     l_tile=work.l_tile
     selected_indices=block_indices===nothing ? collect(eachindex(work.blocks)) : Int.(collect(block_indices))
     allunique(selected_indices) && all(i->1<=i<=length(work.blocks),selected_indices) ||
@@ -205,10 +226,14 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     rank,parts=block_partition
     parts>0 && 0<=rank<parts || throw(ArgumentError("invalid block partition"))
     selected_indices=Set(i for i in first(sort(selected_indices),min(band_limit,length(selected_indices))) if (i-1)%parts==rank)
-    fingerprint,provenance=run_fingerprint(cfg,input_dir,work.blocks,Dict(
+    fingerprint_settings=Dict(
         "selection"=>String(selection),"coverage_block"=>coverage_block,"chunk_capacity"=>chunk_capacity,
         "l_tile"=>l_tile,"sky_batch_size"=>batch_size,"detector_order"=>detector_order,
-        "workspace_limit"=>workspace_limit,"group_beams"=>group_beams,"moment_batch_layout"=>"fused.v1","cuda_version"=>string(pkgversion(CUDA)),"falcons_version"=>string(pkgversion(Falcons))))
+        "workspace_limit"=>workspace_limit,"group_beams"=>group_beams,"moment_batch_layout"=>"fused.v1","cuda_version"=>string(pkgversion(CUDA)),"falcons_version"=>string(pkgversion(Falcons)))
+    if T===Float32 && group_moment_buffers>0
+        fingerprint_settings["group_moment_accumulation"]="Float64.v1"
+    end
+    fingerprint,provenance=run_fingerprint(cfg,input_dir,work.blocks,fingerprint_settings)
     setup_started=wall_started
     grid=writer=device_table=rd=nothing;completed=false
     try
@@ -226,6 +251,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     HDF5.attributes(file)["input_pointing_cache_required"]=false
     HDF5.attributes(file)["precision"]=string(T)
     HDF5.attributes(file)["statistics_precision"]="Float64"
+    HDF5.attributes(file)["group_moment_precision"]=group_moment_buffers>0 ? "Float64" : "none"
     HDF5.attributes(file)["sky_batch_size"]=batch_size
     HDF5.attributes(file)["detector_weights"]=weights
     HDF5.attributes(file)["detectors"]=join([d["name"] for d in dets],",")
@@ -312,7 +338,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                     try
                         if length(group)>1
                             for state in batch_state.states
-                                push!(group_sums,CUDA.zeros(eltype(state.sums),size(state.sums)))
+                                push!(group_sums,CUDA.zeros(ComplexF64,size(state.sums)))
                             end
                         end
                         bytes=sum(sizeof(state.sums) for state in batch_state.states)+sum(sizeof,group_sums;init=0)
@@ -354,16 +380,22 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                                 w_sum .+=weights[d].*state.hits;h2_sum .+=weights[d].*state.psi2;h4_sum .+=weights[d].*state.psi4
                                 if !isempty(group_sums)
                                     elapsed=@elapsed begin
-                                        for (aggregate,state) in zip(group_sums,batch_state.states)
-                                            aggregate .+= weights[d].*state.sums
-                                        end
+                                        add_group_moments!(group_sums,batch_state.states,weights[d])
                                         CUDA.synchronize()
                                     end
                                     timing["moment_grouping"]+=elapsed
                                 end
                             finally;plan===nothing || close!(plan);end
                         end
-                        sums=isempty(group_sums) ? [state.sums for state in batch_state.states] : group_sums
+                        if T===Float32 && !isempty(group_sums)
+                            elapsed=@elapsed begin
+                                sums=operator_group_moments!(batch_state.states,group_sums)
+                                CUDA.synchronize()
+                            end
+                            timing["moment_grouping"]+=elapsed
+                        else
+                            sums=operator_group_moments!(batch_state.states,group_sums)
+                        end
                         weight=isempty(group_sums) ? weights[only(group)] : 1.0
                         elapsed=@elapsed begin
                             for (raw,beam_component) in zip(sums,components)
@@ -477,7 +509,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                      "reclaim_per_band"=>reclaim_per_band,"timing_seconds"=>timing,"counts"=>counts,
                      "footprint_payload_bytes"=>footprint,"band_rings"=>band_rings,"coverage_block"=>coverage_block,
                      "selection"=>String(selection),"num_skies"=>nsky,"sky_batch_size"=>batch_size,"chunk_capacity"=>chunk_capacity,"l_tile"=>l_tile,
-                     "detector_order"=>detector_order,"group_beams"=>group_beams,"detector_groups"=>groups,"moment_buffers"=>moment_buffers,"valid_pixels"=>valid_pixels,"bands"=>band_records,
+                     "detector_order"=>detector_order,"group_beams"=>group_beams,"detector_groups"=>groups,"moment_buffers"=>moment_buffers,"group_moment_buffers"=>group_moment_buffers,"group_moment_precision"=>group_moment_buffers>0 ? "Float64" : "none","valid_pixels"=>valid_pixels,"bands"=>band_records,
                      "hwp_enabled"=>use_hwp,"hwp_response"=>cfg["scan"]["hwp"],
                      "precision"=>string(T),"statistics_precision"=>"Float64","beta_max"=>Float64(mp.beta_max),
                      "sky_bank"=>sky_cache_summary(sky_cache),"beam_bank"=>cache_summary(beam_cache),"run_fingerprint"=>fingerprint,"resumed_blocks"=>resumed_blocks,
