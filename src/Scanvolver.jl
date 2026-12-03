@@ -72,6 +72,7 @@ export resident_ring_bytes, plan_beam_batches, sky_ring_fft_workspace_bytes
 export RingConvolution, ring_stokes
 export convolve_to_hdf5, read_ring_hdf5
 export convolve_pointing_to_hdf5, read_pointing_hdf5, merge_pointing_hdf5
+export plan_pointing_convolution
 export convolve_detector_groups_to_hdf5, detector_group_batches
 export grouped_ring_stokes, reduce_detector_accumulators, read_group_ring_hdf5
 

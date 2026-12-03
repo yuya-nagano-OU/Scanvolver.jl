@@ -43,7 +43,7 @@ function read_checkpoint_plan(path)
         tile=recorded["settings"]["l_tile"]
         tile isa Integer && !(tile isa Bool) && tile>0 || throw(ArgumentError("invalid saved l tile"))
         blocks=[(;first_ring=row[1],last_ring=row[2],first_pixel=row[3],last_pixel=row[4]) for row in eachrow(layout)]
-        (;blocks,l_tile=Int(tile))
+        (;blocks,l_tile=Int(tile),provenance,fingerprint=read(attrs["run_fingerprint"]))
     end
 end
 
