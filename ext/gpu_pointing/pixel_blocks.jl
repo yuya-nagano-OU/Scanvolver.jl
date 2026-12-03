@@ -4,8 +4,9 @@ const SV=Scanvolver
 export payload_estimate,plan_pixel_blocks
 
 "Conservative live-array bound, plus an explicit context/library reserve."
-function payload_estimate(cp,mp,p;chunk_capacity=1<<18,l_tile=8,workspace_limit=512<<20,reserve=512<<20,precision::Type=Float64,hwp::Bool=false,moment_buffers::Int=1,verify_hits::Bool=false)
+function payload_estimate(cp,mp,p;chunk_capacity=1<<18,l_tile=8,workspace_limit=512<<20,reserve=512<<20,precision::Type=Float64,hwp::Bool=false,moment_buffers::Int=1,group_moment_buffers::Int=0,verify_hits::Bool=false)
     moment_buffers>=1 || throw(ArgumentError("invalid moment buffer count"))
+    0<=group_moment_buffers<=moment_buffers || throw(ArgumentError("invalid group moment buffer count"))
     precision in (Float32,Float64) || throw(ArgumentError("invalid payload precision"))
     complex_bytes=Int128(sizeof(Complex{precision}));scalar_bytes=Int128(sizeof(precision))
     p=Int128(p);l=Int128(cp.lstop-cp.lstart+1);q=Int128(2mp.kappa+1)
@@ -20,7 +21,10 @@ function payload_estimate(cp,mp,p;chunk_capacity=1<<18,l_tile=8,workspace_limit=
     beam_fixed=(3q*m*tile+3n*tile)*complex_bytes
     verification=verify_hits ? Int128(12cp.nside_output^2)*12 : Int128(0)
     fixed=ring.ringd_plan+ring.ringd+alm+table+grid+chunk+full_sky*2+beam_fixed+workspace_limit+reserve+verification
-    moments=moment_buffers*2Int128(mp.beta_order)*q*n*p*complex_bytes
+    # group_moment_buffers is a subset of moment_buffers, accumulated in
+    # ComplexF64 even when detector moments and operators use ComplexF32.
+    moment_bytes=(moment_buffers-group_moment_buffers)*complex_bytes+group_moment_buffers*sizeof(ComplexF64)
+    moments=2Int128(mp.beta_order)*q*n*p*moment_bytes
     operator=3m*l*p*2*complex_bytes
     tile_arrays=(2q*m*tile+3m*tile+6m*tile+skycount*3m*tile+2skycount)*p*complex_bytes
     stats=p*(40moment_buffers+40+12)
@@ -29,9 +33,9 @@ function payload_estimate(cp,mp,p;chunk_capacity=1<<18,l_tile=8,workspace_limit=
 end
 
 function plan_pixel_blocks(cp,mp;band_rings=4,max_pixels=typemax(Int),budget_bytes=8<<30,
-                           chunk_capacity=1<<18,l_tile=8,workspace_limit=512<<20,reserve=512<<20,precision::Type=Float64,hwp::Bool=false,moment_buffers::Int=1,verify_hits::Bool=false)
+                           chunk_capacity=1<<18,l_tile=8,workspace_limit=512<<20,reserve=512<<20,precision::Type=Float64,hwp::Bool=false,moment_buffers::Int=1,group_moment_buffers::Int=0,verify_hits::Bool=false)
     max_pixels>=1 && budget_bytes>0 || throw(ArgumentError("invalid memory budget or pixel cap"))
-    kwargs=(;chunk_capacity,l_tile,workspace_limit,reserve,precision,hwp,moment_buffers,verify_hits)
+    kwargs=(;chunk_capacity,l_tile,workspace_limit,reserve,precision,hwp,moment_buffers,group_moment_buffers,verify_hits)
     payload_estimate(cp,mp,1;kwargs...).total<=budget_bytes ||
         throw(ArgumentError("resident context, sky workspace and one pixel exceed the device budget"))
     lo=1;hi=min(Int(max_pixels),12cp.nside_output^2)
@@ -53,7 +57,7 @@ function plan_pixel_blocks(cp,mp;band_rings=4,max_pixels=typemax(Int),budget_byt
         end
     end
     estimate=payload_estimate(cp,mp,maximum(b.last_pixel-b.first_pixel+1 for b in blocks);
-                              chunk_capacity,l_tile=tile,workspace_limit,reserve,precision,hwp,moment_buffers,verify_hits)
+                              chunk_capacity,l_tile=tile,workspace_limit,reserve,precision,hwp,moment_buffers,group_moment_buffers,verify_hits)
     return (;blocks,max_pixels=cap,l_tile=tile,estimated_peak_bytes=Int(estimate.total),budget_bytes=Int(budget_bytes))
 end
 end
