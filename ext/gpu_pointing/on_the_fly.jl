@@ -217,8 +217,18 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     mp=automatic_scan_plan(cp;beta_order=c["beta_order"],precision=T)
     available_budget=floor(Int,0.8*SV._available_device_bytes())
     device_budget_bytes=device_budget_bytes>0 ? min(device_budget_bytes,available_budget) : available_budget
-    work=plan_pixel_blocks(cp,mp;band_rings,max_pixels,budget_bytes=device_budget_bytes,
-                           chunk_capacity,l_tile,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true)
+    if resume
+        # Free memory may differ from the initial run. Replanning can change
+        # block identities and invalidate otherwise compatible checkpoints.
+        # Keep the saved partition/tile; reject a budget that cannot hold it.
+        saved=read_checkpoint_plan(target)
+        work=restore_pixel_blocks(cp,mp,saved.blocks,saved.l_tile;budget_bytes=device_budget_bytes,
+                                  chunk_capacity,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true)
+    else
+        work=plan_pixel_blocks(cp,mp;band_rings,max_pixels,budget_bytes=device_budget_bytes,
+                               chunk_capacity,l_tile,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true)
+    end
+    requested_l_tile=l_tile
     l_tile=work.l_tile
     selected_indices=block_indices===nothing ? collect(eachindex(work.blocks)) : Int.(collect(block_indices))
     allunique(selected_indices) && all(i->1<=i<=length(work.blocks),selected_indices) ||
@@ -516,7 +526,9 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                      "device"=>device,"partition_rank"=>rank,"partition_count"=>parts,
                      "completed_blocks"=>count(==(1),done),"planned_blocks"=>length(work.blocks),
                      "planned_max_pixels"=>work.max_pixels,"estimated_peak_bytes"=>work.estimated_peak_bytes,
-                     "device_budget_bytes"=>work.budget_bytes,"streamed_output"=>true,"saved_sufficient_statistics"=>true)
+                     "device_budget_bytes"=>work.budget_bytes,"block_plan_source"=>resume ? "checkpoint" : "automatic",
+                     "requested_l_tile"=>requested_l_tile,"requested_max_pixels"=>max_pixels,
+                     "streamed_output"=>true,"saved_sufficient_statistics"=>true)
         open(summary_path,"w") do io;TOML.print(io,summary);end
         completed=true
         return summary
