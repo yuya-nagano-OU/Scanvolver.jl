@@ -45,7 +45,7 @@ lmax64、nside32、κ8、beta_order8、2検出器、2スカイ、Float64。
 | 新しいGPUオンザフライ/raw moment | 理想HWP | 2.1e-15 |
 
 HWPなしの新旧経路は、マスク・ヒット数も一致した。マップ間のmax-over-maxは8.7e-13。
-比較した従来経路は、同じcheckout内の既存の計算入口・RingScanBuffer・正規化momentを使う経路。
+比較した従来経路は、同じcheckout内の既存のRingScanBuffer・正規化moment・縮約APIを使う経路。
 すべての歴史的なコミットを回したという意味ではない。
 今回の報告が「Scanvolverは元から単極子を5e-9間違えていた」ことを示すものではないと確認した。
 
