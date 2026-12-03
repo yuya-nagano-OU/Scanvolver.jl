@@ -40,6 +40,8 @@ summaryには`block_plan_source=checkpoint/automatic`、実際の`l_tile`、`req
 - 既存の強制終了試験は所有する子プロセス6ケースを停止し、14ジョブで保存・再開を確認する。保存4ケースは各43項目、実GPU2ケースは各60項目。
 
 各ケースの実測誤差、検査数、source/Manifest/input SHA256、最終commitは結果ディレクトリの`audit.json`に記録する。
+今回の全実行対再開のマップmax-over-maxは、Float64で最大7.3e-15、Float32でCUDA6が3.19e-6、CUDA5が2.91e-6。
+Float32の再計算部分は既存の3e-5回帰基準で比較し、ビット一致を要求しない。確定済み部分の保持とは分けて検査した。
 旧pixel plannerの既存12632 assertionsは別集計にし、新規検査数を水増ししない。
 最初の単体試験は故障注入用の属性上書き方法がHDF5.jlに合わず停止した。fixtureで対象属性を削除してから再作成し、修正版を新規ディレクトリで検査した。
 追加CUDA5回帰の初回呼出しはreference引数が不足し、計算前に停止した。元ログを残し、正しい4引数で再実行した。
