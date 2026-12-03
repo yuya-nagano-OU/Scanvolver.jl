@@ -274,6 +274,91 @@ option cannot differ here. The wrong-angle references are rejected: chi = 2 alph
 and an impossible eta tolerance both exit 1. Results in `$RES/t2b_hwp`, logs
 `$RES/logs/t2b_hwp_*.log`.
 
+## `t2b_hwp_lowell/`: T2b-HWP and T2b at ell < 2 (2026-12-02)
+
+The T1 skies have no power below ell = 2, so T2b-HWP could not tell the two
+`lowell_hwp` options apart. Here both T1 skies get an intensity monopole (30 x the T map
+rms) and dipole (10 x rms, a fixed direction per sky). Code under test: Codex commit
+`eca264a` (`/home/penzias/scanvolver_gpu_p3_checks_20261202`; the numerics are those of
+`a85e866`), GPU 1. The scripts ran from `$RES/t2b_hwp_lowell/scripts/`, where these
+files were copied; they are kept byte for byte (absolute paths under `RES`).
+
+- `make_lowell_inputs.py`: the inputs (every file linked except `sky_alm.h5`) and
+  `config.toml` (reference epsilon 1e-12; ideal and mueller at kappa / beta_order 16/16,
+  plus `mueller_full_sum`). The added ell < 2 part equals T0 + v . n within 5e-16.
+- `t2b_hwp_lowell_reference.py`: `ideal` and `mueller` as in T2b-HWP. litebird_sim's
+  `MuellerConvolver` has no ell < 2 leakage, i.e. it is the `shifted` model.
+  `mueller_full_sum` adds to `mueller` the exact ell <= 1 leakage of a Mueller matrix
+  uniform in beam-centred Ludwig-3 coordinates, computed without Scanvolver: the
+  real-space leakage beam, its coefficients by Gauss-Legendre quadrature (exact for
+  these polynomial integrands), and a ducc0 `Interpolator` with kmax 1. The convention
+  (e^{+-2i phi}, Q +- iU, overall sign) is the unique one whose ell >= 2 coefficients
+  reproduce litebird_sim's own leakage beams, both for the detector beams and for the
+  same beams with the polarisation turned by 45 deg. Also writes `full_sum_wrong_sign`
+  (negative control). The first run stopped at the uniqueness check, before the 45 deg
+  beams were added: `hwp_reference/t2b_hwp_lowell_reference_v1.py`,
+  `t2b_hwp_lowell_reference_failed_v1.json`, `logs/run_lowell_v1.log`.
+- `t2b_hwp_lowell_compare.py`: masks and agreement of ideal, mueller and
+  mueller_full_sum with their own references, then the three mismatched pairs as
+  negative controls; exit 1 on any deviation.
+- `run_lowell.sh` runs the three above, then the HWP-free T2b (`t2b_reference.py`,
+  `review_gpu_p2/run_otf.jl`, `review_gpu_p2/compare_otf.py` at 5e-12).
+- `leak_difference.py`: Scanvolver's mueller_full_sum - mueller against the same
+  difference of the reference, i.e. the ell < 2 leakage alone.
+- Monopole follow-up. `run_parts.sh` (`make_part_inputs.py`, `analyze_parts.py`):
+  monopole-only and dipole-only skies, HWP-free, at six kappa / beta_order settings and
+  ungrouped. `run_beams.sh` (`make_beam_variants.py`, `mono_flatness.py`): the monopole
+  with the beam's E, B removed and with b_00 only. `monopole_tod.py`: constancy of the
+  reference TOD of the monopole. `monopole_rhs_check.py`: the right-hand side for the
+  b_00-only beam. `diff_templates.py`: fit of the difference maps on [1, n_x, n_y, n_z].
+
+```bash
+O=$RES/t2b_hwp_lowell
+mkdir -p $O/scripts $O/logs
+cp $D/t2b_hwp_lowell/* $O/scripts/
+cd $O
+scripts/run_lowell.sh > logs/run_lowell.log 2>&1
+$P -I scripts/leak_difference.py hwp_reference/t2b_hwp_lowell_reference.h5 hwp_runs > leak_difference.txt
+scripts/run_parts.sh > logs/run_parts.log 2>&1
+scripts/run_beams.sh > logs/run_beams.log 2>&1
+$P -I scripts/monopole_tod.py config.toml inputs $RES/t2b_hwp/angles > parts/monopole_tod_reference.txt
+$P -I scripts/monopole_rhs_check.py parts/monopole_beam00 parts/monopole_beam00_otf/k8_b8 > parts/monopole_rhs_check.txt
+$P -I scripts/diff_templates.py hwp_reference/t2b_hwp_lowell_reference.h5 hwp_runs ideal mueller mueller_full_sum
+```
+
+With HWP, kappa / beta_order 16/16, max over skies and Stokes of max|dm| / max|m_ref|;
+masks equal (9,761 valid pixels). `hwp_compare.json` passes.
+
+| Scanvolver | reference | error |
+|---|---|---|
+| ideal | ideal | 6.6e-9 |
+| mueller | mueller (shifted) | 6.8e-9 |
+| mueller_full_sum | mueller_full_sum | 4.9e-9 |
+| mueller_full_sum | mueller (shifted) | 2.6 |
+| mueller | mueller_full_sum | 1.2 |
+| mueller_full_sum | wrong-sign leakage | 1.9 |
+
+The leakage alone (`leak_difference.txt`) agrees within 1.0-1.4e-12 and is 2.0 off the
+wrong sign. In the reference, full_sum - shifted is 1.3-2.6 x max |Q|, |U| and 0.9 % of
+max |T|. So `full_sum` is right, and litebird_sim 0.18.0 is the `shifted` model.
+
+The agreement is 5-7e-9 here instead of 3.4e-13 because Scanvolver's response to a
+monopole is off by a few 1e-9, at every setting:
+
+- HWP-free T2b (`compare_otf.json`) fails: 1.7e-7 against 5e-12 (relative to max |Q| =
+  84; 3-4.5e-9 of the monopole).
+- Monopole only: 4.47e-9 of max |T_ref| at all six settings and ungrouped. Dipole only:
+  at most 1.8e-13 (`parts/analysis.json`).
+- Monopole only, exact map T = a_00 b_00 and Q = U = 0: mean T / (a_00 b_00) - 1 =
+  +1.30e-9, (max - min) / mean of T 5.31e-9, max |Q| / T 3.47e-9, max |U| / T 2.81e-9;
+  the same with E, B removed from the beam and with b_00 only. The reference TOD is
+  constant within 9.4e-13 with mean a_00 b_00.
+- b_00-only beam: the right-hand side is already off (T 7.5e-10, spin 2 6.0e-10 of its
+  maximum). Not a function of the ring alone (scatter within rings 9.6e-10, total
+  9.8e-10); correlation with hits -0.37. Cause not found.
+
+Results in `$RES/t2b_hwp_lowell`.
+
 ## Reviews of the GPU on-the-fly code (Codex)
 
 Scripts Claude used to review Codex's GPU on-the-fly pipeline, kept byte for byte as
@@ -423,3 +508,63 @@ both layouts. With the default allocation the on-disk index holds only committed
 address hashes and file size (4,896,804,559 bytes) are identical from creation to
 completion. Early creation takes 4.8 s; unwritten pixels read 0 (`hits`) and NaN
 (`map`) in both layouts.
+
+### `review_gpu_f32/`: review of the many-detector Float32 study, Codex commit `2ef4c5d` (2026-12-02)
+
+Code under test: `/home/penzias/scanvolver_gpu_float32_groups_20261202`, branch
+`codex/gpu-many-detector-float32-20261202`; Codex's study in
+`/home/penzias/scanvolver_gpu_float32_groups_results_20261202/study`. The
+scripts ran from `$RES/review_f32/scripts/`, where these files were copied. Output and
+logs (with the commit under test) in `$RES/review_f32`. GPU 0.
+
+- `recheck_f32.py STUDY_DIR OUT_JSON [KIND:COUNT,...]` recomputes Codex's table from the
+  saved `maps.h5`, `config.toml` and `measurement.toml`, without Codex's analysis code:
+  run records, detector configs, masks, RMS and max-over-max ratios against Float64,
+  grouped minus individual, hits and pixel statistics. Reports, does not judge.
+- `run_more_detectors.jl CONFIG INPUT_DIR ROOT KIND COUNT [DAYS]` runs Codex's fixture
+  (detector formulas copied from `study_many_detector_precision.jl`, so the first 512
+  detectors are Codex's) at another detector count, optionally with every detector
+  observing DAYS days, in three variants: Float64 grouped, Float32 individual, Float32
+  grouped. `run_more_detectors_v1.jl` is the version before DAYS was added; the 2048
+  run used it, and with DAYS = 1 both run the same.
+- `run_d2048.sh`: 2048 detectors, no HWP, then the recheck.
+- `run_days.sh`: 512 detectors x 4 days and 128 x 16 days (the hits per pixel of 2048 x
+  1 day), no HWP, then `f32_error_vs_hits.py` (error per hit-count quartile) over all
+  no-HWP cases.
+
+```bash
+STUDY=/home/penzias/scanvolver_gpu_float32_groups_results_20261202/study
+O=$RES/review_f32
+mkdir -p $O/scripts $O/logs
+cp $D/review_gpu_f32/* $O/scripts/
+cd $O
+$P -I scripts/recheck_f32.py $STUDY recheck_f32.json
+scripts/run_d2048.sh > logs/d2048.log 2>&1
+scripts/run_days.sh > logs/days.log 2>&1
+```
+
+Codex's numbers are reproduced: RMS ratio against Float64 2.13-2.21e-6, max-over-max
+3.33-3.48e-6, grouped / individual RMS at most 1.000774, grouped - individual
+max-over-max at most 1.414e-6. Masks equal (12,288 valid pixels), hits and weight sums
+bit-identical, other pixel statistics within 1.2e-15. Grouping is real: 72 operator
+builds without HWP and 216 with the ideal HWP, against 2304-36864 and 6912-110592
+individually.
+
+No HWP, RMS(m32 - m64) / RMS(m64) for Q, and grouped - individual (max over Q and U)
+in units of RMS(m64):
+
+| detectors x days | median hits per pixel | Q individual | Q grouped | grouped - individual |
+|---|---:|---:|---:|---:|
+| 32 x 1 | 213 | 2.21e-6 | 2.21e-6 | 3.6e-7 |
+| 128 x 1 | 834 | 2.19e-6 | 2.17e-6 | 2.9e-7 |
+| 512 x 1 | 3,275 | 2.19e-6 | 2.07e-6 | 6.3e-7 |
+| 2048 x 1 | 13,056.5 | 2.23e-6 | 2.66e-6 | 3.0e-6 |
+| 512 x 4 | 13,066.5 | 2.16e-6 | 2.09e-6 | 7.4e-7 |
+| 128 x 16 | 13,067 | 2.07e-6 | 2.06e-6 | 2.9e-7 |
+
+T stays at 5e-7 or below. The grouped Q/U error grows with the number of detectors in
+the group, not with hits per pixel. The group sum is Float32 (`group_sums` allocated
+with `eltype(state.sums)` at `ext/gpu_pointing/on_the_fly.jl:315`, one detector added at
+a time at `:358`), and the `e^{2i psi}` moments cancel between detectors of different
+orientation. A Float64 group sum is the suggested fix. Wall time at 2048 detectors:
+Float64 grouped 438.6 s, Float32 individual 231.7 s, Float32 grouped 88.3 s.
