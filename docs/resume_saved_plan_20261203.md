@@ -29,6 +29,8 @@ summaryには`block_plan_source=checkpoint/automatic`、実際の`l_tile`、`req
 ## 検証
 
 新規の単体70項目とGPU統合107項目を、CUDA.jl6.5.1・5.11.3の両方で検査した。
+各環境177項目、両環境の新規354項目と既存回帰466項目の計820項目が合格し、最終監査も完了。
+既存pixel plannerの12632 assertionsはこの820とは別集計。強制終了6ケースを含む14ジョブも全件成功した。
 
 - 単体：Float64/Float32・HWPのバッファ見積り、保存された全画素被覆、境界・リング・lタイル・digest・保存レイアウトの不正、必要量未満の予算を検査。
 - 新規GPU：lmax64/nside8、2検出器・2スカイ・各1日1Hz、HWPなしFloat64/Float32と理想HWP Float64。73画素以下の12ブロック。
