@@ -9,7 +9,8 @@ using CUDA,Falcons,Scanvolver,Healpix,HDF5,TOML,LinearAlgebra
 using ..FalconsDeviceAdapter,..GPUPointingGeometry,..GPURawMoments,..GPUTimeBlocks
 using ..GPUWorkPlanning,..StreamingSkyBank,..PointingCheckpoints,..PointingHWPConfig,..StreamingBeamBank
 const SV=Scanvolver
-export convolve_case,observation,save_coverage,load_coverage
+export convolve_case,observation,save_coverage,load_coverage,plan_case
+include("problem_setup.jl")
 
 function coordinate_system(cfg)
     frame=cfg["scan"]["output_coordinates"]
@@ -176,7 +177,8 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                        metadata_budget::Int=256<<20,workspace_limit::Int=512<<20,
                        reclaim_per_band::Bool=true,sky_batch_size::Int=8,beam_cache_budget::Int=256<<20,sky_cache_budget::Int=2<<30,
                        max_pixels::Int=typemax(Int),device_budget_bytes::Int=0,
-                       band_limit::Int=typemax(Int),resume::Bool=false,block_indices=nothing,progress_callback=nothing,block_partition::Tuple{Int,Int}=(0,1),group_beams::Bool=true)
+                       band_limit::Int=typemax(Int),resume::Bool=false,block_indices=nothing,progress_callback=nothing,block_partition::Tuple{Int,Int}=(0,1),group_beams::Bool=true,
+                       execution_plan=nothing)
     cfg=deepcopy(cfg)
     wall_started=time()
     assert_pinned_environment()
@@ -190,31 +192,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     !resume && any(ispath,(target,summary_path)) && throw(ArgumentError("output exists; use explicit resume"))
     band_limit>=0 || throw(ArgumentError("band_limit must be nonnegative"))
     previous=CUDA.device();CUDA.device!(device)
-    h,c=cfg["harmonics"],cfg["convolution"];dets=cfg["detector"];ndet=length(dets)
-    T=c["precision"]=="Float64" ? Float64 : c["precision"]=="Float32" ? Float32 :
-        throw(ArgumentError("precision must be Float32 or Float64"))
-    isfinite(c["rcond"]) && 0<=c["rcond"]<1 || throw(ArgumentError("invalid reciprocal-condition threshold"))
-    ndet>0 || throw(ArgumentError("at least one detector is required"))
-    use_hwp=hwp_enabled(cfg)
-    weights=Float64[d["weight"] for d in dets]
-    all(w->isfinite(w)&&w>0,weights) || throw(ArgumentError("detector weights must be positive and finite"))
-    bank=H5SkyBank(joinpath(input_dir,"sky_alm.h5"),h["lmax"];coordinates=h["coordinates"])
-    sky_cache=PackedSkyCache(bank;precision=T,budget=sky_cache_budget)
-    observations=[observation(cfg,d) for d in dets]
-    beam_bank=H5BeamBank(joinpath(input_dir,"beam_alm.h5"),h["lmax"])
-    nsky=bank.nsky
-    batch_size=min(nsky,sky_batch_size)
-    cp=ConvolutionParams(nside_output=h["nside"],lstart=0,lstop=h["lmax"],lmax=h["lmax"],numofsky=batch_size,numofbeam=1,bnmax=h["bnmax"],κ=c["kappa"],HWP=use_hwp,HWP_rpm=use_hwp ? Float64(cfg["hwp"]["angular_speed_radpsec"])*60/(2pi) : nothing)
-    beam_indices=Int[get(det,"beam_index",d) for (d,det) in enumerate(dets)]
-    all(i->1<=i<=beam_bank.nbeam,beam_indices) || throw(ArgumentError("invalid beam index"))
-    groups=detector_groups(detector_order,beam_indices,group_beams)
-    mode_limit=use_hwp ? (cfg["scan"]["hwp"]=="ideal" ? 3 : 5) : 1
-    group_moment_buffers=any(g->length(g)>1,groups) ? mode_limit : 0
-    moment_buffers=mode_limit+group_moment_buffers
-    physical_cp=cp
-    beam_cache=PreparedBeamCache(beam_bank,physical_cp,cfg;precision=T,budget=beam_cache_budget)
-    cp=SV._geometry_params(physical_cp,get_beam!(beam_cache,first(beam_indices)))
-    mp=automatic_scan_plan(cp;beta_order=c["beta_order"],precision=T)
+    (;h,c,dets,ndet,T,use_hwp,weights,bank,sky_cache,observations,beam_bank,nsky,batch_size,physical_cp,beam_indices,groups,mode_limit,group_moment_buffers,moment_buffers,beam_cache,cp,mp)=prepare_case_problem(cfg,input_dir;sky_batch_size,group_beams,detector_order,beam_cache_budget,sky_cache_budget)
     available_budget=floor(Int,0.8*SV._available_device_bytes())
     device_budget_bytes=device_budget_bytes>0 ? min(device_budget_bytes,available_budget) : available_budget
     if resume
@@ -222,7 +200,13 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
         # block identities and invalidate otherwise compatible checkpoints.
         # Keep the saved partition/tile; reject a budget that cannot hold it.
         saved=read_checkpoint_plan(target)
+        execution_plan===nothing || decode_execution_layout(execution_plan)==saved.blocks ||
+            throw(ArgumentError("execution plan differs from the saved checkpoint layout"))
         work=restore_pixel_blocks(cp,mp,saved.blocks,saved.l_tile;budget_bytes=device_budget_bytes,
+                                  chunk_capacity,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true)
+    elseif execution_plan!==nothing
+        blocks=decode_execution_layout(execution_plan)
+        work=restore_pixel_blocks(cp,mp,blocks,l_tile;budget_bytes=device_budget_bytes,
                                   chunk_capacity,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true)
     else
         work=plan_pixel_blocks(cp,mp;band_rings,max_pixels,budget_bytes=device_budget_bytes,
@@ -236,14 +220,11 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     rank,parts=block_partition
     parts>0 && 0<=rank<parts || throw(ArgumentError("invalid block partition"))
     selected_indices=Set(i for i in first(sort(selected_indices),min(band_limit,length(selected_indices))) if (i-1)%parts==rank)
-    fingerprint_settings=Dict(
-        "selection"=>String(selection),"coverage_block"=>coverage_block,"chunk_capacity"=>chunk_capacity,
-        "l_tile"=>l_tile,"sky_batch_size"=>batch_size,"detector_order"=>detector_order,
-        "workspace_limit"=>workspace_limit,"group_beams"=>group_beams,"moment_batch_layout"=>"fused.v1","cuda_version"=>string(pkgversion(CUDA)),"falcons_version"=>string(pkgversion(Falcons)))
-    if T===Float32 && group_moment_buffers>0
-        fingerprint_settings["group_moment_accumulation"]="Float64.v1"
-    end
+    fingerprint_settings=pointing_fingerprint_settings(;selection,coverage_block,chunk_capacity,l_tile,batch_size,
+        detector_order,workspace_limit,group_beams,T,group_moment_buffers)
     fingerprint,provenance=run_fingerprint(cfg,input_dir,work.blocks,fingerprint_settings)
+    execution_plan===nothing || fingerprint==execution_plan["run_fingerprint"] ||
+        throw(ArgumentError("execution plan input, config, source or execution parameters changed; plan again before a new run"))
     setup_started=wall_started
     grid=writer=device_table=rd=nothing;completed=false
     try
@@ -526,7 +507,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                      "device"=>device,"partition_rank"=>rank,"partition_count"=>parts,
                      "completed_blocks"=>count(==(1),done),"planned_blocks"=>length(work.blocks),
                      "planned_max_pixels"=>work.max_pixels,"estimated_peak_bytes"=>work.estimated_peak_bytes,
-                     "device_budget_bytes"=>work.budget_bytes,"block_plan_source"=>resume ? "checkpoint" : "automatic",
+                     "device_budget_bytes"=>work.budget_bytes,"block_plan_source"=>resume ? "checkpoint" : execution_plan===nothing ? "automatic" : "parameter_planner",
                      "requested_l_tile"=>requested_l_tile,"requested_max_pixels"=>max_pixels,
                      "streamed_output"=>true,"saved_sufficient_statistics"=>true)
         open(summary_path,"w") do io;TOML.print(io,summary);end
@@ -555,4 +536,5 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     end
 end
 
+include("parameter_plan.jl")
 end

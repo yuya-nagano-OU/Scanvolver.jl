@@ -1,7 +1,7 @@
 module GPUWorkPlanning
 using Scanvolver
 const SV=Scanvolver
-export payload_estimate,plan_pixel_blocks,restore_pixel_blocks
+export payload_estimate,plan_pixel_blocks,restore_pixel_blocks,choose_execution_parameters
 
 "Conservative live-array bound, plus an explicit context/library reserve."
 function payload_estimate(cp,mp,p;chunk_capacity=1<<18,l_tile=8,workspace_limit=512<<20,reserve=512<<20,precision::Type=Float64,hwp::Bool=false,moment_buffers::Int=1,group_moment_buffers::Int=0,verify_hits::Bool=false)
@@ -87,4 +87,5 @@ function restore_pixel_blocks(cp,mp,blocks,l_tile::Integer;budget_bytes,
         "but the current budget is $budget_bytes bytes; free GPU memory or raise device_budget_bytes before resuming"))
     (;blocks,max_pixels=cap,l_tile=Int(l_tile),estimated_peak_bytes=Int(estimate.total),budget_bytes=Int(budget_bytes))
 end
+include("parameter_candidates.jl")
 end

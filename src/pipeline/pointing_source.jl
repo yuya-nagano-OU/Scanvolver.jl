@@ -18,6 +18,31 @@ Other controls include `band_rings`, `coverage_block`, `chunk_capacity`, `l_tile
 function convolve_pointing_to_hdf5 end
 
 """
+    plan_pointing_convolution(config, harmonic_input_dir; kwargs...)
+
+Choose a bounded execution plan for the on-the-fly GPU path (load Falcons).
+Returns `options`, a keyword NamedTuple usable as
+`convolve_pointing_to_hdf5(config, inputs, output; plan.options...)`, plus a
+memory breakdown and the fixed pixel blocks. Planning reads inputs but writes
+no output and runs no pointing kernels. Scientific precision, kappa and beta
+order remain those in `config`. Candidate selection uses a work-count heuristic,
+not timing measurements or a claim of fastest performance.
+
+Choose `device=0` or `devices=[0,1]` and optionally `device_budget_bytes`.
+`l_tile`, `sky_batch_size`, `chunk_capacity` and `band_rings` accept `:auto`
+or positive manual values. `coverage_block` defaults to 128 time samples;
+`workspace_limit=:auto` reserves at most one eighth of the device budget,
+capped by `max_workspace_limit=512<<20`. Auto candidate ceilings default to
+64 l values, 8 skies, 1<<18 time samples and 16 rings per band.
+
+For restart planning, `resume_from` is the checkpoint file (or its directory).
+Its saved numerical controls and block layout are reused, checked against
+current input/source provenance and the current memory budget. Incompatible
+manual overrides are rejected. Inputs and checkpoints are kept read-only.
+"""
+function plan_pointing_convolution end
+
+"""
     merge_pointing_hdf5(shard_paths, output_dir; resume=false, sky_batch_size=8)
 
 Experimental merge of disjoint, committed on-the-fly pixel blocks. Load Falcons
