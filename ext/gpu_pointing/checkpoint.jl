@@ -1,6 +1,6 @@
 module PointingCheckpoints
 using HDF5,SHA,TOML,Scanvolver
-export open_checkpoint,close_checkpoint!,commit_block!,run_fingerprint,store_expected_hits!
+export open_checkpoint,close_checkpoint!,commit_block!,run_fingerprint,store_expected_hits!,read_checkpoint_plan
 
 "Hash actual input bytes and numerical source, independent of file timestamps."
 function run_fingerprint(cfg,input_dir,blocks,settings)
@@ -23,6 +23,28 @@ function run_fingerprint(cfg,input_dir,blocks,settings)
                     "blocks"=>block_array,"settings"=>settings,"julia_version"=>string(VERSION))
     description=sprint(io->TOML.print(io,provenance;sorted=true))
     return bytes2hex(sha256(description)),description
+end
+
+"Read only the authenticated block layout and tile needed to plan a resume."
+function read_checkpoint_plan(path)
+    isfile(path) || throw(ArgumentError("cannot resume missing output"))
+    h5open(path,"r") do file
+        attrs=HDF5.attributes(file)
+        read(attrs["schema"])=="Scanvolver.pointing_combined_hdf5.v1" ||
+            throw(ArgumentError("unsupported checkpoint schema"))
+        provenance=read(attrs["provenance_toml"])
+        bytes2hex(sha256(provenance))==read(attrs["run_fingerprint"]) ||
+            throw(ArgumentError("invalid checkpoint provenance digest"))
+        recorded=TOML.parse(provenance);rows=recorded["blocks"]
+        !isempty(rows) && all(row->length(row)==4 && all(x->x isa Integer && !(x isa Bool),row),rows) ||
+            throw(ArgumentError("invalid saved pixel block records"))
+        layout=permutedims(reduce(hcat,Int.(row) for row in rows))
+        read(file["pixel_blocks"])==layout || throw(ArgumentError("checkpoint pixel block layout differs from provenance"))
+        tile=recorded["settings"]["l_tile"]
+        tile isa Integer && !(tile isa Bool) && tile>0 || throw(ArgumentError("invalid saved l tile"))
+        blocks=[(;first_ring=row[1],last_ring=row[2],first_pixel=row[3],last_pixel=row[4]) for row in eachrow(layout)]
+        (;blocks,l_tile=Int(tile))
+    end
 end
 
 struct CheckpointWriter{D}
