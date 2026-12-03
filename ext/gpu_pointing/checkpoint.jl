@@ -36,6 +36,18 @@ struct CheckpointWriter{D}
     verified::Union{Nothing,HDF5.Dataset}
     prepass::Union{Nothing,HDF5.Dataset}
 end
+
+function require_early_allocation(dataset)
+    properties=HDF5.get_create_properties(dataset)
+    try
+        properties.alloc_time==:early || throw(ArgumentError(
+            "checkpoint uses incremental chunk allocation; create a new output instead of resuming this legacy checkpoint"))
+    finally
+        close(properties)
+    end
+    nothing
+end
+
 function open_checkpoint(path,npix,ndet,nsky,blocks,fingerprint,provenance;resume=false,verify_hits::Bool=false)
     present=ispath(path)
     present && !resume && throw(ArgumentError("output already exists; explicit resume is required"))
@@ -60,13 +72,15 @@ function open_checkpoint(path,npix,ndet,nsky,blocks,fingerprint,provenance;resum
             file["block_selected_hits"]=zeros(Int64,length(blocks))
             file["block_valid_pixels"]=zeros(Int64,length(blocks))
             if verify_hits
-                created=create_dataset(file,"prepass_expected_hits",Int64,(length(blocks),ndet);chunk=(min(1024,length(blocks)),1));close(created)
+                created=create_dataset(file,"prepass_expected_hits",Int64,(length(blocks),ndet);chunk=(min(1024,length(blocks)),1),alloc_time=:early);close(created)
                 file["prepass_completed"]=zeros(UInt8,ndet)
                 file["block_hits_verified"]=zeros(UInt8,length(blocks))
                 attrs["hit_verification"]="independent full-scan prepass, exact integer per-detector/per-pixel-block counts"
             end
         end
-        dataset(name,T,dims;kwargs...)=keep(present ? file[name] : create_dataset(file,name,T,dims;kwargs...))
+        # Growing a chunk index during writes/flush can leave addresses beyond
+        # the recorded file end after SIGKILL. Allocate all chunks up front.
+        dataset(name,T,dims;kwargs...)=keep(present ? file[name] : create_dataset(file,name,T,dims;alloc_time=:early,kwargs...))
         ds=(map=dataset("map",Float64,(npix,3,nsky);chunk=(min(1024,npix),3,min(nsky,8)),fill_value=NaN),
             hits=dataset("hits",Int64,(npix,ndet);chunk=(min(1024,npix),1)),
             det_psi2=dataset("detector_psi2_sum",ComplexF64,(npix,ndet);chunk=(min(1024,npix),1)),
@@ -78,6 +92,7 @@ function open_checkpoint(path,npix,ndet,nsky,blocks,fingerprint,provenance;resum
             ic=dataset("inverse_condition",Float64,(npix,);chunk=(min(1024,npix),)))
         expected=((npix,3,nsky),(npix,ndet),(npix,ndet),(npix,ndet),(npix,2,nsky),(npix,),(npix,),(npix,),(npix,))
         all(size(d)==shape for (d,shape) in zip(values(ds),expected)) || throw(DimensionMismatch("invalid checkpoint dataset shape"))
+        foreach(require_early_allocation,values(ds))
         state=keep(file["run_state"]);done=keep(file["block_completed"])
         hits=keep(file["block_selected_hits"]);valid=keep(file["block_valid_pixels"])
         length(done)==length(hits)==length(valid)==length(blocks) || throw(DimensionMismatch("invalid checkpoint block records"))
@@ -86,10 +101,15 @@ function open_checkpoint(path,npix,ndet,nsky,blocks,fingerprint,provenance;resum
         expected=verified=prepass=nothing
         if haskey(file,"prepass_expected_hits")
             expected=keep(file["prepass_expected_hits"]);verified=keep(file["block_hits_verified"]);prepass=keep(file["prepass_completed"])
+            require_early_allocation(expected)
             size(expected)==(length(blocks),ndet) && length(verified)==length(blocks) && length(prepass)==ndet || throw(DimensionMismatch("invalid hit-verification records"))
             flags=read(verified)
             all(in((0,1)),flags) && all(in((0,1)),read(prepass)) || throw(ArgumentError("invalid hit-verification flags"))
             all((read(done).==0).|(flags.==1)) || throw(ArgumentError("committed block has no independent hit verification"))
+        end
+        if !present
+            attrs["checkpoint_chunk_allocation"]="early"
+            HDF5.flush(file)
         end
         return CheckpointWriter(file,ds,state,done,hits,valid,expected,verified,prepass)
     catch
