@@ -50,7 +50,7 @@ Run from the repository root. Requirements:
   (Falcons is fetched from its URL pin).
 - Python 3.11 or newer as `python3`, with numpy, h5py, healpy and litebird_sim,
   only to generate the harmonic inputs (recorded inputs used litebird_sim 0.18.0).
-- One CUDA GPU (device 0) for step 4 only. The step 1 and step 3 checks need no GPU.
+- One functional CUDA GPU (device 0) for step 4 only. Steps 1 to 3 need no GPU.
 
 `W` must be a directory that does not exist yet. The scripts refuse to
 overwrite their outputs, so give every rerun new paths. Tests read the
@@ -61,9 +61,8 @@ V=validation/gpu_pointing_geometry
 S=validation/multidetector_small_case
 W=/path/to/new/validation_work   # must not exist yet
 
-# 1. Resolve and precompile the pinned project, then check the pins and load order.
+# 1. Resolve and precompile the pinned project.
 julia --project=$V -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
-julia --project=$V $V/test_extension_reverse.jl
 
 # 2. Generate the two-sky and two-beam harmonic inputs (fixed seeds in config.toml).
 python3 -I $S/generate_harmonics.py $S/config.toml $W/inputs
@@ -74,8 +73,10 @@ julia --project=$V $V/test_large_metadata.jl $W/large_metadata
 julia --project=$V $V/test_checkpoint_allocation.jl $W/checkpoint_allocation
 julia --project=$V $V/test_coordinate_metadata.jl $W/inputs $W/coordinate_metadata
 
-# 4. End to end on GPU 0: public entry, plan cache and resume, for no HWP,
-#    an ideal HWP and a Fourier HWP response.
+# 4. On GPU 0: the pinned environment and reverse load order (requires a
+#    functional CUDA device), then end to end through the public entry with
+#    plan cache and resume, for no HWP, an ideal HWP and a Fourier HWP response.
+julia --project=$V $V/test_extension_reverse.jl
 julia --project=$V $V/test_plan_cache_pipeline.jl $S/config.toml $W/inputs $W/plan_cache_pipeline
 ```
 
@@ -321,8 +322,10 @@ from the scripts. Only the quickstart commands were rerun for this README.
 | `INPUTS OUT` | `test_coordinate_metadata` |
 | `CONFIG INPUTS OUT` | `test_plan_cache_pipeline`, `test_precision`, `test_banks`, `test_beam_groups`, `test_checkpoint`, `test_disk_space_pipeline`, `test_disk_space_parallel`, `test_extension`, `test_group_pipeline`, `test_modes`, `test_parallel`, `test_parameter_plan`, `test_parameter_parallel`, `test_plan_cache_failures`, `test_saved_plan_resume`, `test_p2_safety`, `test_hwp_pipeline` (optional fourth argument `verify-existing`) |
 
-GPU use: only the quickstart's step 1 and step 3 scripts are documented to run
-without a GPU; assume the others need CUDA device 0. `test_checkpoint`,
+GPU use: only the four quickstart step 3 scripts are documented to run without
+a GPU; assume the others need CUDA device 0. Scripts that call
+`assert_pinned_environment()` (for example `test_extension_reverse`) stop
+without a functional CUDA device. `test_checkpoint`,
 `test_contract`, `test_parallel`, `test_parameter_parallel` and
 `test_disk_space_parallel` use devices 0 and 1. `test_device_plan_cache` and
 `test_parameter_plan` also use device 1 when it exists. `test_hwp_batch` and
