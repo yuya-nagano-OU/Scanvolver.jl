@@ -53,12 +53,13 @@ function choose_execution_parameters(cp,mp,nsky;budget_bytes,nsamples,group_coun
         l_tile=:auto,max_l_tile=64,sky_batch_size=:auto,max_sky_batch_size=8,
         chunk_capacity=:auto,max_chunk_capacity=1<<18,band_rings=:auto,max_band_rings=16,
         coverage_block=:auto,workspace_limit=:auto,max_workspace_limit=512<<20,
-        max_pixels=typemax(Int),reserve=512<<20,selection=:coverage)
+        max_pixels=typemax(Int),reserve=512<<20,selection=:coverage,plan_cache_budget::Int=8<<20)
     budget=positive_integer(budget_bytes,"budget_bytes")
     positive_integer(max_pixels,"max_pixels");positive_integer(nsky,"nsky")
     !isempty(nsamples) && all(n->n isa Integer && !(n isa Bool) && 0<n<=typemax(Int),nsamples) ||
         throw(ArgumentError("every observation must contain a positive sample count"))
     positive_integer(group_count,"group_count");positive_integer(mode_limit,"mode_limit")
+    plan_cache_budget>=0 || throw(ArgumentError("invalid plan cache budget"))
     selection in (:coverage,:full) || throw(ArgumentError("unknown selector"))
     reserve isa Integer && 0<=reserve<=typemax(Int) || throw(ArgumentError("invalid reserve"))
     max_workspace_limit isa Integer && 0<=max_workspace_limit<=typemax(Int) || throw(ArgumentError("invalid max_workspace_limit"))
@@ -80,7 +81,7 @@ function choose_execution_parameters(cp,mp,nsky;budget_bytes,nsamples,group_coun
     for batch in skies,tile in tiles,chunk in chunks
         active_cp=ConvolutionParams(cp;numofsky=batch)
         kwargs=(;chunk_capacity=chunk,workspace_limit=Int(workspace),reserve=Int(reserve),precision,hwp,
-                  moment_buffers,group_moment_buffers,verify_hits=true)
+                  moment_buffers,group_moment_buffers,verify_hits=true,plan_cache_budget)
         minimum=payload_estimate(active_cp,mp,1;l_tile=tile,kwargs...).total
         minimum_bytes=minimum_bytes===nothing ? minimum : min(minimum_bytes,minimum)
         cap=candidate_pixel_cap(active_cp,mp,upper,tile,budget;kwargs...)
@@ -105,10 +106,10 @@ function choose_execution_parameters(cp,mp,nsky;budget_bytes,nsamples,group_coun
     best===nothing && throw(ArgumentError("no feasible execution plan: candidates require at least $minimum_bytes estimated device bytes; budget is $budget"))
     work=plan_pixel_blocks(best.cp,mp;band_rings=best.band_rings,max_pixels=best.max_pixels,budget_bytes=budget,
         chunk_capacity=best.chunk_capacity,l_tile=best.l_tile,workspace_limit=Int(workspace),reserve=Int(reserve),precision,hwp,
-        moment_buffers,group_moment_buffers,verify_hits=true)
+        moment_buffers,group_moment_buffers,verify_hits=true,plan_cache_budget)
     estimate=payload_estimate(best.cp,mp,maximum(b.last_pixel-b.first_pixel+1 for b in work.blocks);
         chunk_capacity=best.chunk_capacity,l_tile=work.l_tile,workspace_limit=Int(workspace),reserve=Int(reserve),precision,hwp,
-        moment_buffers,group_moment_buffers,verify_hits=true)
+        moment_buffers,group_moment_buffers,verify_hits=true,plan_cache_budget)
     (;work,cp=best.cp,sky_batch_size=best.sky_batch_size,l_tile=work.l_tile,chunk_capacity=best.chunk_capacity,
      band_rings=best.band_rings,coverage_block=coverage,workspace_limit=Int(workspace),estimate,
      proxy=best.proxy,proxy_counts=best.counts,feasible_candidates=feasible,

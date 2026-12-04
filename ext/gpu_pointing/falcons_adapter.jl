@@ -5,6 +5,7 @@ module FalconsDeviceAdapter
 using CUDA, Falcons, TOML, Scanvolver, LinearAlgebra
 
 export DevicePlan, device_block, sample_quaternion, pixel_index, close!, assert_pinned_environment, sample_hwp
+export DevicePlanCache,with_device_plan,plan_cache_summary
 
 const FALCONS_REV = "09087784b3f7aff2085b6e8d221d1c4f53e2ef82"
 gpu_extension() = Base.get_extension(Falcons, :FalconsCUDAExt)
@@ -34,12 +35,103 @@ end
 
 function DevicePlan(obs::Observation; coordinates=Ecliptic, max_chunk_samples=1 << 18)
     assert_pinned_environment()
+    new_device_plan(obs;coordinates,max_chunk_samples)
+end
+
+function new_device_plan(obs::Observation; coordinates=Ecliptic, max_chunk_samples=1 << 18)
     max_chunk_samples > 0 || throw(ArgumentError("max_chunk_samples must be positive"))
     host, indices = Falcons._plan_data(obs, coordinates, :all)
     data, owned = gpu_extension()._upload(host)
     return DevicePlan(host, data, owned, CUDA.device(), obs.n_samples,
                       length(indices), Int(max_chunk_samples), false)
 end
+
+# Plans belong to one run and device. Retain a bounded prefix rather than
+# evicting in a cyclic detector loop, which would produce repeated misses.
+mutable struct DevicePlanCache{O,C,E}
+    observations::O
+    coordinates::C
+    capacity::Int
+    device::CUDA.CuDevice
+    environment::E
+    budget::Int
+    values::Dict{Int,Any}
+    bytes::Int
+    peak_bytes::Int
+    gpu_bytes::Int
+    peak_gpu_bytes::Int
+    builds::Int
+    hits::Int
+    requests::Int
+    transient_builds::Int
+    setup_seconds::Float64
+    closed::Bool
+end
+function environment_files()
+    project=Base.active_project()
+    project===nothing && throw(ArgumentError("a pinned project is required"))
+    (abspath(project),joinpath(dirname(abspath(project)),"Manifest.toml"))
+end
+function environment_stamp(paths)
+    map(paths) do path
+        s=stat(path);(s.size,s.mtime,s.ctime,s.inode)
+    end
+end
+function DevicePlanCache(observations;coordinates=Ecliptic,max_chunk_samples=1<<18,budget=8<<20)
+    budget>=0 && max_chunk_samples>0 || throw(ArgumentError("invalid plan cache budget or chunk capacity"))
+    paths=environment_files();before=environment_stamp(paths)
+    assert_pinned_environment()
+    environment_files()==paths && before==environment_stamp(paths) || throw(ArgumentError("pinned environment changed during validation"))
+    DevicePlanCache(observations,coordinates,Int(max_chunk_samples),CUDA.device(),(;paths,stamp=before),
+        Int(budget),Dict{Int,Any}(),0,0,0,0,0,0,0,0,0.0,false)
+end
+function with_device_plan(f,cache::DevicePlanCache,index::Integer)
+    started=time_ns()
+    cache.closed && throw(ArgumentError("device plan cache is closed"))
+    CUDA.device()==cache.device || throw(ArgumentError("device plan cache belongs to another CUDA device"))
+    environment_files()==cache.environment.paths && environment_stamp(cache.environment.paths)==cache.environment.stamp ||
+        throw(ArgumentError("pinned environment changed during this run; start a new run"))
+    1<=index<=length(cache.observations) || throw(BoundsError(cache.observations,index))
+    cache.requests+=1
+    if haskey(cache.values,index)
+        plan=cache.values[index];plan.closed && throw(ArgumentError("borrowed device plan was closed"))
+        cache.hits+=1;cache.setup_seconds+=(time_ns()-started)/1e9
+        return f(plan)
+    end
+    plan=new_device_plan(cache.observations[index];coordinates=cache.coordinates,max_chunk_samples=cache.capacity)
+    cache.builds+=1;retained=false
+    try
+        gpu=sum(sizeof,plan.owned;init=0)
+        # Count the host plan, logical device payload and conservative wrapper
+        # overhead. Allocator/library reserve remains separate in the model.
+        charge=Base.summarysize(plan.host)+gpu+512+256length(plan.owned)
+        if charge<=cache.budget-cache.bytes
+            cache.values[Int(index)]=plan;retained=true
+            cache.bytes+=charge;cache.gpu_bytes+=gpu
+            cache.peak_bytes=max(cache.peak_bytes,cache.bytes);cache.peak_gpu_bytes=max(cache.peak_gpu_bytes,cache.gpu_bytes)
+        else
+            cache.transient_builds+=1
+        end
+        cache.setup_seconds+=(time_ns()-started)/1e9
+        return f(plan)
+    finally
+        retained || close!(plan)
+    end
+end
+function close!(cache::DevicePlanCache)
+    cache.closed && return nothing
+    failure=nothing
+    for plan in values(cache.values)
+        try;close!(plan);catch err;failure===nothing && (failure=err);end
+    end
+    empty!(cache.values);cache.bytes=0;cache.gpu_bytes=0;cache.closed=true
+    failure===nothing || throw(failure)
+    nothing
+end
+plan_cache_summary(cache)=Dict("budget_bytes"=>cache.budget,"peak_accounted_bytes"=>cache.peak_bytes,
+    "peak_device_payload_bytes"=>cache.peak_gpu_bytes,"cached_plans"=>length(cache.values),
+    "builds"=>cache.builds,"hits"=>cache.hits,"requests"=>cache.requests,"transient_builds"=>cache.transient_builds,
+    "full_environment_validations"=>1,"host_setup_seconds"=>cache.setup_seconds)
 
 function check_range(plan::DevicePlan, samples::UnitRange{Int}, detector::Int)
     plan.closed && throw(ArgumentError("device plan is closed"))

@@ -23,11 +23,12 @@ function plan_case(cfg,input_dir;device::Int=0,devices=nothing,device_budget_byt
         l_tile=:auto,max_l_tile=64,sky_batch_size=:auto,max_sky_batch_size=8,
         chunk_capacity=:auto,max_chunk_capacity=1<<18,band_rings=:auto,max_band_rings=16,
         coverage_block=:auto,workspace_limit=:auto,max_workspace_limit=512<<20,max_pixels::Int=typemax(Int),
-        beam_cache_budget::Int=256<<20,sky_cache_budget::Int=2<<30)
+        beam_cache_budget::Int=256<<20,sky_cache_budget::Int=2<<30,plan_cache_budget::Int=8<<20)
     cfg=deepcopy(cfg);previous=CUDA.device()
     try
         assert_pinned_environment()
         device_budget_bytes>=0 || throw(ArgumentError("device_budget_bytes must be nonnegative"))
+        plan_cache_budget>=0 || throw(ArgumentError("plan_cache_budget must be nonnegative"))
         max_pixels>0 || throw(ArgumentError("max_pixels must be positive"))
         ids=planning_devices(device,devices);available=Int[]
         for id in ids
@@ -70,7 +71,7 @@ function plan_case(cfg,input_dir;device::Int=0,devices=nothing,device_budget_byt
                 nsamples=[obs.n_samples for obs in problem.observations],group_count=length(problem.groups),mode_limit,
                 precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,
                 l_tile,max_l_tile,sky_batch_size,max_sky_batch_size,chunk_capacity,max_chunk_capacity,
-                band_rings,max_band_rings,coverage_block,workspace_limit,max_workspace_limit,max_pixels,selection)
+                band_rings,max_band_rings,coverage_block,workspace_limit,max_workspace_limit,max_pixels,selection,plan_cache_budget)
             work=chosen.work;batch=chosen.sky_batch_size;tile=chosen.l_tile;chunk=chosen.chunk_capacity
             bands=chosen.band_rings;coverage=chosen.coverage_block;workspace=chosen.workspace_limit;estimate=chosen.estimate
             policy=chosen.policy
@@ -80,11 +81,11 @@ function plan_case(cfg,input_dir;device::Int=0,devices=nothing,device_budget_byt
         else
             batch=problem.batch_size;tile=l_tile;chunk=chunk_capacity;coverage=coverage_block;workspace=workspace_limit
             work=restore_pixel_blocks(cp,mp,saved.blocks,tile;budget_bytes=budget,chunk_capacity=chunk,
-                workspace_limit=workspace,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true)
+                workspace_limit=workspace,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true,plan_cache_budget)
             work.max_pixels<=max_pixels || throw(ArgumentError("saved blocks exceed max_pixels; an existing run cannot be repartitioned"))
             bands=band_rings===:auto ? maximum(b.last_ring-b.first_ring+1 for b in work.blocks) : GPUWorkPlanning.positive_integer(band_rings,"band_rings")
             estimate=payload_estimate(cp,mp,work.max_pixels;chunk_capacity=chunk,l_tile=tile,workspace_limit=workspace,
-                precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true)
+                precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true,plan_cache_budget)
             policy="saved-execution-parameters-v1";search=Dict{String,Any}("feasible_candidates"=>0)
         end
         settings=pointing_fingerprint_settings(;selection,coverage_block=coverage,chunk_capacity=chunk,l_tile=tile,
@@ -95,7 +96,7 @@ function plan_case(cfg,input_dir;device::Int=0,devices=nothing,device_budget_byt
             "blocks"=>[[b.first_ring,b.last_ring,b.first_pixel,b.last_pixel] for b in work.blocks])
         options=(;band_rings=bands,max_pixels=work.max_pixels,l_tile=tile,sky_batch_size=batch,chunk_capacity=chunk,
             coverage_block=coverage,workspace_limit=workspace,device_budget_bytes=budget,selection,group_beams,
-            detector_order=order,beam_cache_budget,sky_cache_budget,resume=saved!==nothing,execution_plan=layout)
+            detector_order=order,beam_cache_budget,sky_cache_budget,plan_cache_budget,resume=saved!==nothing,execution_plan=layout)
         options=devices===nothing ? merge(options,(;device=only(ids))) : merge(options,(;devices=ids))
         metadata=Dict{String,Any}("policy"=>policy,"mode"=>saved===nothing ? "new" : "resume",
             "device_indices"=>ids,"device_budget_bytes"=>budget,"estimated_peak_bytes"=>work.estimated_peak_bytes,
