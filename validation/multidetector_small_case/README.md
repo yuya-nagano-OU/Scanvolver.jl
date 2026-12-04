@@ -817,3 +817,69 @@ The diagnosis holds, and the monopole P2 of `t2b_hwp_lowell/` is withdrawn.
 - Codex's fix: numerics unchanged; every writable fault-injection copy now uses
   `follow_symlinks=true` with an inode check; the remaining symlinks are read only.
   The shared inputs' sha256 was the same before and after these runs.
+
+### `review_gpu_f64_groups/`: review of the Float64 group sums, Codex commit `6fa6e9b` (2026-12-03)
+
+Codex's fix for the P3 of `review_gpu_f32/`. Code under test:
+`/home/penzias/scanvolver_float64_group_moments_20261203`, branch
+`codex/float64-group-moments-20261203` (from `1bbe5d6`), implementation `6fa6e9b`.
+`ext/` and `src/` are unchanged from there to `e63b65f`, the head at review time.
+The weighted group sum is now ComplexF64 (`add_group_moments!`). It is written back
+to ComplexF32 once per group and pixel block, outside the l loop
+(`operator_group_moments!`). Float64 runs compute as before, and the payload
+estimate counts the group buffers at 16 bytes.
+
+Codex measured 12 runs on GPU 0, with repaired copies of the shared inputs, in
+`/home/penzias/scanvolver_float64_group_moments_results_20261203/runs`. Three cases
+(no HWP with 2048 and 512 detectors, ideal HWP with 512), each in four variants:
+Float64 grouped, Float32 individual and Float32 grouped at `1bbe5d6`, and Float32
+grouped with the fix. Nothing was rerun here.
+
+- `recheck_group_f64.py OUT_JSON CODEX_CASE_DIR [MY_D2048_DIR]` recomputes the errors
+  from the saved `maps.h5`, `config.toml` and `measurement.toml`, without Codex's
+  analysis code. Definitions as in `review_gpu_f32/f32_error_vs_hits.py`:
+  RMS(m - m64) / RMS(m64) per Stokes, max over skies, overall and by hit-count
+  quartile, and max|d| / max|m64|. It also checks that configs, masks, summed hits
+  and weight sums are equal, and records the precision attributes. With
+  MY_D2048_DIR (`$RES/review_f32/runs/none/d2048`) it checks that Codex's 2048
+  detectors are those of `review_gpu_f32/` and compares the baseline maps.
+
+```bash
+C=/home/penzias/scanvolver_float64_group_moments_results_20261203/runs
+O=$RES/review_f64_groups_20261203
+mkdir -p $O/scripts $O/logs
+cp $D/review_gpu_f64_groups/* $O/scripts/
+cd $O
+$P -I scripts/recheck_group_f64.py recheck_none_d2048.json $C/none/d2048 \
+  $RES/review_f32/runs/none/d2048 > logs/recheck_none_d2048.log 2>&1
+$P -I scripts/recheck_group_f64.py recheck_none_d512.json $C/none/d512 > logs/recheck_none_d512.log 2>&1
+$P -I scripts/recheck_group_f64.py recheck_ideal_d512.json $C/ideal/d512 > logs/recheck_ideal_d512.log 2>&1
+```
+
+All configs, masks (12,288 valid pixels), hits and weight sums are equal. The fixed
+runs record `group_moment_precision = Float64` and
+`group_moment_accumulation = Float64.v1`. Codex's 2048 detectors are those of
+`review_gpu_f32/`, with bit-identical hits. Against my earlier runs, Codex's Float64
+map differs by 8.6e-13 in T and 5e-16 in Q/U (the input repair). The Float32
+baselines agree within 2.5e-7.
+
+RMS ratios for Q / U, in units of RMS(m64):
+
+| case | Float32 individual - Float64 | Float32 grouped - Float64, before / after | grouped - individual, before / after |
+|---|---|---|---|
+| no HWP, 2048 | 2.23e-6 / 2.19e-6 | 2.66e-6 / 2.50e-6, 2.18e-6 / 2.13e-6 | 3.0e-6 / 2.8e-6, 5.3e-7 / 5.5e-7 |
+| no HWP, 512 | 2.20e-6 / 2.14e-6 | 2.07e-6 / 2.04e-6, 2.18e-6 / 2.13e-6 | 6.3e-7 / 6.1e-7, 3.1e-7 / 3.2e-7 |
+| ideal HWP, 512 | 2.19e-6 / 2.16e-6 | 2.17e-6 / 2.14e-6, 2.17e-6 / 2.13e-6 | 4.0e-7 / 4.0e-7, 3.6e-7 / 3.7e-7 |
+
+T is unchanged: grouped - individual is 5.0e-7 at 2048 and 2.7e-7 at 512.
+
+By hit-count quartile at 2048 detectors, grouped - individual Q was 0.9, 1.8, 5.0 and
+2.6e-6 before the fix, and is 5.5, 5.4, 5.3 and 5.3e-7 after it.
+
+From Codex's records:
+- Estimated peak: +38 MiB at 2048 detectors without HWP (1416 -> 1454 MiB) and +217 MiB
+  with the ideal HWP (1879 -> 2096 MiB, three group buffers).
+- Recorded moment bytes match the estimate.
+- Wall time: +1-3% (2048 detectors without HWP: 78.5 -> 80.9 s).
+- Codex's 151 tests: passing in the logs; not rerun here, because GPU 0 was busy
+  with the measurements.
