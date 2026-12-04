@@ -883,3 +883,92 @@ From Codex's records:
 - Wall time: +1-3% (2048 detectors without HWP: 78.5 -> 80.9 s).
 - Codex's 151 tests: passing in the logs; not rerun here, because GPU 0 was busy
   with the measurements.
+
+### `review_auto_plan/`: review of the HDF5 early allocation, the saved resume plan and the automatic parameters, Codex commits `867f780`, `2fa0707`, `379a688` (2026-12-04)
+
+Three stacked branches of Codex: `codex/checkpoint-early-allocation-20261203`
+(`0832817..867f780`), `codex/resume-saved-plan-20261203` (`867f780..2fa0707`) and
+`codex/auto-pointing-plan-20261203` (`2fa0707..379a688`). They resolve the P2 of
+`review_gpu_p3/` (a kill during a large write corrupts the chunk index) and its P3 (a
+resume repartitions with the free GPU memory). New P3: with early allocation every
+shard and the merge output allocate the whole file at initialisation. Most of it is
+the per-detector datasets, 40 bytes per pixel and detector: 126 GB per file for 1000
+detectors at nside 512, three such files with two GPUs.
+
+Results in `$RES/review_auto_plan_20261204` (`O` below). Every GPU run used GPU 1 and
+the auto-plan worktree `/home/penzias/scanvolver_auto_pointing_plan_20261203`
+(`379a688`) as the Julia project.
+
+- `prepare_inputs.sh` makes physical copies, checked by sha256. `large_inputs/` is
+  Codex's lmax1024 / nside512 fixture. `small_inputs/` is the lmax64 / nside32 sky and
+  beam of Codex's Float64 group-sum runs, with the config of the auto-plan worktree.
+- `audit_allocation.py OUT_JSON ROOT...` opens every checkpoint under Codex's three
+  result directories read-only (h5py). Per chunked dataset it reads the allocation time
+  from the creation property list and counts allocated against full chunks. It compares
+  the largest chunk end with the file size and with the end-of-file address (EOA) parsed
+  from the superblock.
+- `plan_then_run_no_budget.jl INPUTS ROOT` plans without `device_budget_bytes` and runs
+  at once in the same process. It runs one widest block near the equator and records the
+  free memory before planning, after it and at the run.
+- `auto_vs_default.jl CONFIG INPUTS ROOT COUNT VARIANT` runs Codex's study configuration
+  (no HWP, one shared beam, COUNT detectors of one day, Float32, grouped). VARIANT is
+  `default` (the defaults), `study` (Codex's study settings) or `auto`
+  (`plan_pointing_convolution`). A two-detector warm-up runs first.
+- `compare_variants.py OUT_JSON CASE_DIR F64_REFERENCE_DIR CODEX_FIXED_DIR` compares the
+  three variants with Codex's Float64 grouped run of the same detectors, and `study` with
+  Codex's Float32 run at the same settings (`6fa6e9b`).
+- `run_all.sh` was the first queue. It only waited until no process held a GPU, and it
+  was stopped. Another session runs its jobs back to back, so the check passed between
+  two of them and the next job overlapped `large_no_budget_v2` and the 512-detector
+  `default` and `study` runs. Those two were moved to `overlapped/first_queue/`; the
+  overlapped `default` took 130.8 s against 43.8 s.
+- `run_rest.sh` ran the six comparisons again. It waits until no GPU process and no Julia
+  process (the idle IJulia kernel aside) has been seen for ten minutes. During a run it
+  samples them every 5 s and repeats a run that overlapped. None did.
+
+```bash
+O=$RES/review_auto_plan_20261204
+mkdir -p $O/scripts $O/logs && cp $D/review_auto_plan/* $O/scripts/
+bash $O/scripts/prepare_inputs.sh
+cd $O
+$P -I scripts/audit_allocation.py audit_allocation.json \
+  /home/penzias/scanvolver_checkpoint_allocation_results_20261203 \
+  /home/penzias/scanvolver_resume_saved_plan_results_20261203 \
+  /home/penzias/scanvolver_auto_pointing_plan_results_20261203 > logs/audit_allocation.log
+setsid nohup bash scripts/run_rest.sh > logs/run_rest.log 2>&1 < /dev/null &
+F=/home/penzias/scanvolver_float64_group_moments_results_20261203/runs/none
+for n in 512 2048; do
+  $P -I scripts/compare_variants.py compare_d$n.json d$n $F/d$n/baseline_f64_grouped $F/d$n/candidate_f32_grouped
+done
+```
+
+`large_no_budget_v2/` came from `run_all.sh`. `large_no_budget/` (09:58) ran an earlier
+version of `plan_then_run_no_budget.jl` without the Symbol-to-String conversion. It
+stopped in `TOML.print` after the run, so its `record.toml` is partial; the run itself
+was accepted (`run_immediately/summary.toml`).
+
+Results:
+- Audit: the 241 checkpoints written by the new code are early, fully allocated and
+  within their EOA. The corrupted legacy file
+  (`checkpoint_allocation_results_20261203/baseline_random_io/checkpoint_1.h5`) has
+  chunks beyond its EOA (3,313,535,770 < 3,316,714,266 bytes).
+- No-budget plan: budget 40.6 GB, estimate 30.2 GB. It chose `band_rings` 1,
+  `max_pixels` 2048 (2047 blocks), `l_tile` 64, chunk 262144, and the run was accepted
+  both times. In the second run, another session's job had started on the same GPU one
+  second before. The free memory fell by 278,069,248 bytes between planning and the run,
+  and the run's budget was 222 MB below the plan's. The run was still accepted, with the
+  plan's fingerprint, because the estimate left 10.2 GB.
+- Comparison (lmax64 / nside32, no HWP, one run each):
+
+| variant | blocks | l_tile | sky batch | chunk | estimate | 512 detectors | 2048 detectors |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| default | 32 | 8 | 2 | 262144 | 1.21 GB | 43.8 s | 166.0 s |
+| Codex's study settings | 8 | 8 | 1 | 262144 | 1.52 GB | 20.3 s | 81.7 s |
+| automatic | 8 | 64 | 2 | 86400 | 2.67 GB | 20.9 s (+0.1 s planning) | 82.2 s (+1.3 s planning) |
+
+Masks, hits and weight sums equal those of the Float64 reference. RMS(m - m64) /
+RMS(m64) for I / Q / U is 2.13 / 2.18 / 2.13e-6 for the default and the study settings,
+and 2.19 / 2.25 / 2.20e-6 for the automatic choice, at both counts. Automatic minus
+default is at most 1.05e-6 of max|m64|. The study run differs from Codex's run at the
+same settings by 1.1-2.8e-7 of max|m64| and is not bit-identical (the known
+nondeterministic order of addition).
