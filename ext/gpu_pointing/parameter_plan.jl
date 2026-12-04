@@ -18,6 +18,23 @@ function planning_devices(device,devices)
     ids
 end
 
+"""
+Storage of a planned run from the shared schema, without free-space probing.
+New outputs list paths relative to the future output directory; a resumed
+output counts only files that do not exist yet. Execution repeats this check
+against the real filesystem before creating anything.
+"""
+function planned_disk_space(layout,ids,parallel,resume_dir)
+    dir=resume_dir===nothing ? "" : abspath(resume_dir)
+    exists=resume_dir===nothing ? Returns(false) : ispath
+    files=parallel ? vcat([SV.pointing_disk_requirement(joinpath(dir,"gpu_$(id)");layout...,coverage=true,exists) for id in ids]...,
+                          SV.pointing_disk_requirement(dir;layout...,coverage=false,exists)) :
+                     SV.pointing_disk_requirement(dir;layout...,coverage=true,exists)
+    by_role=Dict{String,Int}()
+    for f in files;by_role[f.role]=Base.Checked.checked_add(get(by_role,f.role,0),f.required_bytes);end
+    (;required_bytes=foldl(Base.Checked.checked_add,(f.required_bytes for f in files);init=0),by_role,files,layout)
+end
+
 function plan_case(cfg,input_dir;device::Int=0,devices=nothing,device_budget_bytes::Int=0,
         resume_from=nothing,selection=:auto,group_beams=:auto,detector_order=nothing,
         l_tile=:auto,max_l_tile=64,sky_batch_size=:auto,max_sky_batch_size=8,
@@ -105,7 +122,11 @@ function plan_case(cfg,input_dir;device::Int=0,devices=nothing,device_budget_byt
             "group_moment_precision"=>group_moment_buffers>0 ? "Float64" : "none","groups"=>problem.groups,
             "planned_blocks"=>length(work.blocks),"planning_search"=>search,
             "library_reserve_bytes"=>512<<20,"timing_measurements_used"=>false)
-        (;options,blocks=work.blocks,metadata,run_fingerprint=fingerprint,provenance)
+        resume_dir=saved===nothing ? nothing : isdir(resume_from) ? resume_from : dirname(resume_from)
+        disk_space=planned_disk_space(disk_layout(cfg,nsky,length(work.blocks),problem.observations,coverage),
+                                      ids,devices!==nothing && length(ids)>1,resume_dir)
+        metadata["disk_space_required_bytes"]=disk_space.required_bytes
+        (;options,blocks=work.blocks,metadata,run_fingerprint=fingerprint,provenance,disk_space)
     finally
         CUDA.device!(previous)
     end

@@ -89,6 +89,9 @@ function _open_checkpoint(path,npix,ndet,nsky,blocks,fingerprint,provenance;pres
     try
         attrs=HDF5.attributes(file)
         layout=permutedims(reduce(hcat,([b.first_ring,b.last_ring,b.first_pixel,b.last_pixel] for b in blocks)))
+        # One schema table drives creation and Scanvolver's disk-space estimate.
+        schema=Dict(d.name=>d for d in Scanvolver.pointing_checkpoint_datasets(npix,ndet,nsky,length(blocks);verify_hits=true))
+        create(name;kwargs...)=(d=schema[name];create_dataset(file,name,d.eltype,d.dims;chunk=d.chunk,alloc_time=:early,kwargs...))
         if present
             haskey(attrs,"run_fingerprint") && read(attrs["run_fingerprint"])==fingerprint ||
                 throw(ArgumentError("resume input, configuration, source or block plan does not match"))
@@ -104,7 +107,7 @@ function _open_checkpoint(path,npix,ndet,nsky,blocks,fingerprint,provenance;pres
             file["block_selected_hits"]=zeros(Int64,length(blocks))
             file["block_valid_pixels"]=zeros(Int64,length(blocks))
             if verify_hits
-                created=create_dataset(file,"prepass_expected_hits",Int64,(length(blocks),ndet);chunk=(min(1024,length(blocks)),1),alloc_time=:early);close(created)
+                created=create("prepass_expected_hits");close(created)
                 file["prepass_completed"]=zeros(UInt8,ndet)
                 file["block_hits_verified"]=zeros(UInt8,length(blocks))
                 attrs["hit_verification"]="independent full-scan prepass, exact integer per-detector/per-pixel-block counts"
@@ -112,18 +115,11 @@ function _open_checkpoint(path,npix,ndet,nsky,blocks,fingerprint,provenance;pres
         end
         # Growing a chunk index during writes/flush can leave addresses beyond
         # the recorded file end after SIGKILL. Allocate all chunks up front.
-        dataset(name,T,dims;kwargs...)=keep(present ? file[name] : create_dataset(file,name,T,dims;alloc_time=:early,kwargs...))
-        ds=(map=dataset("map",Float64,(npix,3,nsky);chunk=(min(1024,npix),3,min(nsky,8)),fill_value=NaN),
-            hits=dataset("hits",Int64,(npix,ndet);chunk=(min(1024,npix),1)),
-            det_psi2=dataset("detector_psi2_sum",ComplexF64,(npix,ndet);chunk=(min(1024,npix),1)),
-            det_psi4=dataset("detector_psi4_sum",ComplexF64,(npix,ndet);chunk=(min(1024,npix),1)),
-            rhs=dataset("weighted_rhs",ComplexF64,(npix,2,nsky);chunk=(min(1024,npix),2,min(nsky,8))),
-            weight=dataset("weight_sum",Float64,(npix,);chunk=(min(1024,npix),)),
-            h2=dataset("h2",ComplexF64,(npix,);chunk=(min(1024,npix),)),
-            h4=dataset("h4",ComplexF64,(npix,);chunk=(min(1024,npix),)),
-            ic=dataset("inverse_condition",Float64,(npix,);chunk=(min(1024,npix),)))
-        expected=((npix,3,nsky),(npix,ndet),(npix,ndet),(npix,ndet),(npix,2,nsky),(npix,),(npix,),(npix,),(npix,))
-        all(size(d)==shape for (d,shape) in zip(values(ds),expected)) || throw(DimensionMismatch("invalid checkpoint dataset shape"))
+        dataset(name;kwargs...)=keep(present ? file[name] : create(name;kwargs...))
+        names=("map","hits","detector_psi2_sum","detector_psi4_sum","weighted_rhs","weight_sum","h2","h4","inverse_condition")
+        ds=NamedTuple{(:map,:hits,:det_psi2,:det_psi4,:rhs,:weight,:h2,:h4,:ic)}(
+            Tuple(dataset(name;(name=="map" ? (;fill_value=NaN) : (;))...) for name in names))
+        all(size(d)==schema[name].dims for (d,name) in zip(values(ds),names)) || throw(DimensionMismatch("invalid checkpoint dataset shape"))
         foreach(require_early_allocation,values(ds))
         state=keep(file["run_state"]);done=keep(file["block_completed"])
         hits=keep(file["block_selected_hits"]);valid=keep(file["block_valid_pixels"])
