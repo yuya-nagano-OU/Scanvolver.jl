@@ -11,16 +11,16 @@ Scientific acceptance remains separate.
 
 The validation project pins CUDA.jl **6.5.1** and Falcons **1.1.0**, URL revision
 `09087784b3f7aff2085b6e8d221d1c4f53e2ef82`. CUDA.jl **5.11.3** was also tested
-in a separate environment with the same Falcons revision and Scanvolver checkout.
+in a separate environment with the same Falcons revision and Scanvolver checkout;
+that environment is not part of this repository.
 The private Falcons bridge deliberately rejects unverified revisions/versions;
 the upstream public device-plan API remains a separate proposal. Do not replace
 the URL pin with General's older Falcons release for this experiment.
 
-On penzias2 the checkout is `/home/penzias/scanvolver_gpu_p2_20261202`,
-Julia is `/home/penzias/.juliaup/bin/julia`, and scientific Python is
-`/home/penzias/anaconda3/envs/lbs_subpix/bin/python`. The machine has two RTX
-A6000 GPUs, driver 535.309.01, and Julia 1.12.6. Instantiate the validation
-project before running its scripts.
+No Manifest is committed: `Pkg.instantiate()` resolves the project from its
+`Project.toml` (`[sources]` and `[compat]`). The [quickstart](#quickstart-from-a-fresh-checkout)
+below gives runnable commands. Recorded runs used Julia 1.12.6 on two RTX A6000
+GPUs with driver 535.309.01.
 
 ```julia
 using Scanvolver, Falcons, TOML
@@ -39,8 +39,51 @@ The T/E/B rows use full triangular healpy packing with
 complex coefficients. Sky-file coordinate metadata, when present, must agree
 with the configured sky frame. Beam coefficients are in the local optical
 frame (+z boresight, +x polarization reference); sky frame metadata does not
-rotate the beams. `../multidetector_small_case/README.md` describes how to
-generate the original two-detector/two-sky fixtures and independent references.
+rotate the beams. `../multidetector_small_case/README.md` describes the
+two-detector/two-sky case and how to generate its harmonic inputs.
+
+## Quickstart from a fresh checkout
+
+Run from the repository root. Requirements:
+
+- Julia 1.12 as `julia`, with network access for the first instantiate
+  (Falcons is fetched from its URL pin).
+- Python 3.11 or newer as `python3`, with numpy, h5py, healpy and litebird_sim,
+  only to generate the harmonic inputs (recorded inputs used litebird_sim 0.18.0).
+- One CUDA GPU (device 0) for step 4 only. The step 1 and step 3 checks need no GPU.
+
+`W` must be a directory that does not exist yet. The scripts refuse to
+overwrite their outputs, so give every rerun new paths. Tests read the
+generated inputs and never modify them.
+
+```sh
+V=validation/gpu_pointing_geometry
+S=validation/multidetector_small_case
+W=/path/to/new/validation_work   # must not exist yet
+
+# 1. Resolve and precompile the pinned project, then check the pins and load order.
+julia --project=$V -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+julia --project=$V $V/test_extension_reverse.jl
+
+# 2. Generate the two-sky and two-beam harmonic inputs (fixed seeds in config.toml).
+python3 -I $S/generate_harmonics.py $S/config.toml $W/inputs
+
+# 3. Checks without GPU work.
+julia --project=$V $V/test_hwp_config.jl $S/config.toml
+julia --project=$V $V/test_large_metadata.jl $W/large_metadata
+julia --project=$V $V/test_checkpoint_allocation.jl $W/checkpoint_allocation
+julia --project=$V $V/test_coordinate_metadata.jl $W/inputs $W/coordinate_metadata
+
+# 4. End to end on GPU 0: public entry, plan cache and resume, for no HWP,
+#    an ideal HWP and a Fourier HWP response.
+julia --project=$V $V/test_plan_cache_pipeline.jl $S/config.toml $W/inputs $W/plan_cache_pipeline
+```
+
+Each `julia` command exits with a nonzero status when a test fails or errors;
+check every status (for example run the block under `set -e`), not only the
+printed `Test Summary`. The largest output is the early-allocated checkpoint of
+`test_large_metadata.jl`, about 76 MB. More scripts and their arguments are
+listed under [Validation scripts](#validation-scripts).
 
 ## Configured behavior
 
@@ -256,45 +299,107 @@ files later. Existing checkpoints and coverage files cost nothing, so resume
 does not need a second copy. A shortage raises `InsufficientDiskSpaceError`
 with needed/available/missing bytes. `disk_space_only=true` returns the report,
 `disk_space_check=false` skips it, and `plan.disk_space` lists planned files.
-It is a diagnostic, not a reservation. See
-`../../docs/disk_space_preflight_20261204.md`.
+It is a diagnostic, not a reservation. See the review and validation record
+`../../docs/disk_space_preflight_codex_review_20261204.md`.
 
-## Reproduction and evidence
+## Validation scripts
 
-`run_completion_checks.py --help` lists the finite validation/measurement
-recipe. Use a **fresh output directory**. Benchmarks are sequential to avoid
-resource contention. `run_measured.py OUTPUT_PREFIX -- COMMAND ...` saves exact
-source SHA256s and a source archive (including the extension and manifest),
-commit/dirty status, logs, return code, and 0.2-second process-tree GPU/RSS
-samples. Sampled memory includes runtime/context/allocator allocations; it is
-not an exact allocator high-water mark. Sampling failure is explicit.
+Each `test_*.jl` is a standalone script, run from the repository root as
+`julia --project=validation/gpu_pointing_geometry SCRIPT ARGS...`; it exits with
+a nonzero status when a test fails. In the table, `CONFIG` is
+`validation/multidetector_small_case/config.toml`, `INPUTS` the directory made by
+`generate_harmonics.py`, and `OUT` a new directory. Argument orders are taken
+from the scripts. Only the quickstart commands were rerun for this README.
 
-`benchmark_representative.jl` compares CPU latest-Falcons pointings plus the
-existing RingScanBuffer convolution, old cached pointings plus that convolution,
-and the new path over nine explicit 64-pixel regions. Its outputs are
-intentionally partial. `prepare_production_case.py` copies bounded harmonic
-slices from an existing run without changing its source files.
-`benchmark_scaling.jl` evaluates **whole nside32 maps** for 1/8/32/128 detectors,
-each with a staggered one-day interval and two skies; it is not 128 year-long
-observations. `reference_buffer.jl` independently combines per-detector RHS and
-real normal matrices using CPU pointings and existing mean moments.
+| Arguments | Scripts |
+| --- | --- |
+| none | `test_package` (runs `Pkg.test("Scanvolver")`), `test_extension_reverse`, `test_parameter_extension`, `test_parameter_candidates`, `test_parameter_production`, `test_pixel_plan`, `test_precision_plan`, `test_p2_memory`, `test_group_accumulation` |
+| `OUT` | `test_large_metadata`, `test_checkpoint_allocation`, `test_disk_space_preflight`, `test_saved_pixel_plan`, `test_blocks`, `test_moments`, `test_hwp_moments`, `test_hwp_batch` |
+| `DEVICE OUT` | `test_view_lifetimes` |
+| `CONFIG` | `test_hwp_config` |
+| `CONFIG OUT` | `test_contract`, `test_device_plan_cache` |
+| `INPUTS OUT` | `test_coordinate_metadata` |
+| `CONFIG INPUTS OUT` | `test_plan_cache_pipeline`, `test_precision`, `test_banks`, `test_beam_groups`, `test_checkpoint`, `test_disk_space_pipeline`, `test_disk_space_parallel`, `test_extension`, `test_group_pipeline`, `test_modes`, `test_parallel`, `test_parameter_plan`, `test_parameter_parallel`, `test_plan_cache_failures`, `test_saved_plan_resume`, `test_p2_safety`, `test_hwp_pipeline` (optional fourth argument `verify-existing`) |
 
-The complete evidence and review entry are in
-`docs/gpu_completion_assessment_20261201.md`, the finite checklist in
-`docs/gpu_completion_plan_20261201.md`, and the Obsidian Goal/shared notes.
-Artifacts stay on penzias2 in
-`/home/penzias/scanvolver_gpu_completion_results_20261201`.
-Earlier T3-T8 small-case results retain their recorded commits under
-`/home/penzias/scanvolver_gpu_geometry_results_20261201` and
-`docs/gpu_on_the_fly_assessment_20261201.md`.
+GPU use: only the quickstart's step 1 and step 3 scripts are documented to run
+without a GPU; assume the others need CUDA device 0. `test_checkpoint`,
+`test_contract`, `test_parallel`, `test_parameter_parallel` and
+`test_disk_space_parallel` use devices 0 and 1. `test_device_plan_cache` and
+`test_parameter_plan` also use device 1 when it exists. `test_hwp_batch` and
+`test_p2_safety` take the device from `P2_TEST_DEVICE` (default 0).
 
-The stored source beam is an existing synthetic Gaussian truncated to m<=30;
+### Scripts with extra prerequisites
+
+These reproduce historical regressions or compare with earlier results. Their
+inputs are **not** produced by the quickstart; provide them as described or skip
+the script.
+
+- `runtests.jl CONFIG INPUTS OUT` (T4 geometry against CPU pointings): `INPUTS`
+  must also hold `pointings_<name>.h5` and `crosscheck_falcons_interp_<name>.h5`
+  from `../multidetector_small_case/generate_pointings.jl`, which needs its own
+  Falcons environment (see that README).
+- `test_input_fixture_copy.jl SOURCE OUT`: `sky_alm.h5` and `beam_alm.h5` in
+  `SOURCE` must be **symbolic links**, the alias case of an earlier fixture bug.
+  The script copies the link targets into `OUT`, modifies only the copies, and
+  checks that the targets keep their SHA256. Regular files in `SOURCE` fail the
+  first check by design. Point the links only at harmonic files generated for
+  this purpose, never at shared data.
+- `test_sky_bank.jl CONFIG INPUTS REFERENCES OUT`: needs
+  `REFERENCES/t2a_r2/t2a_maps.h5` from the historical T2a check, whose script is
+  not published.
+- `test_packed_sky_cache.jl` and `test_ringd_reuse.jl`, both
+  `CONFIG INPUTS REFERENCE OUT`: need `REFERENCE/maps.h5`, a complete earlier
+  output of the same configuration and inputs.
+- `test_verified_merge.jl SOURCE OUT`: `SOURCE` is a complete `maps.h5` with
+  hit-verification records. It is copied, not modified.
+- `test_partial_merge.jl PARENT OUT`: `PARENT` has the layout of a completed
+  `test_parallel.jl` output (`single/`, `parallel/gpu_0`, `parallel/gpu_1`,
+  `parallel/maps.h5`).
+- `test_merge_mode_metadata.jl PARENT OUT`: needs `PARENT/shard_0.h5`,
+  `PARENT/shard_1.h5` and `PARENT/partial/maps.h5` from an earlier merge run.
+- `test_production_pointings.jl CONFIG CHRONOLOGICAL OUT`: needs a stored
+  chronological pointing file of a production-length scan (not published).
+- `test_p2_cuda5.jl CONFIG INPUTS REFERENCE OUT`: needs a separate CUDA.jl
+  5.11.3 environment (not provided) and `REFERENCE/ideal_<precision>_grouped/maps.h5`
+  from the corresponding CUDA.jl 6 run.
+
+## Historical evidence
+
+The measurement and analysis programs behind the reports below are **not part of
+this repository**: `run_completion_checks.py`, `run_measured.py`,
+`run_p2_checks.py`, the `benchmark_*.jl`, `prepare_*.py`, `analyze_*.py` and
+`audit_*.py` scripts. Their commands cannot be rerun from a fresh checkout. The
+reports record the results, the artifacts stay on penzias2, and every result
+keeps its recorded commit.
+
+- Completion assessment `../../docs/gpu_completion_assessment_20261201.md` and
+  finite checklist `../../docs/gpu_completion_plan_20261201.md`; artifacts in
+  `/home/penzias/scanvolver_gpu_completion_results_20261201`. That
+  benchmark compared CPU latest-Falcons pointings plus the existing
+  RingScanBuffer convolution, old cached pointings plus that convolution, and the
+  new path over nine explicit 64-pixel regions (intentionally partial outputs).
+  The scaling run evaluated **whole nside32 maps** for 1/8/32/128 detectors, each
+  with a staggered one-day interval and two skies; it is not 128 year-long
+  observations. Process memory was sampled from the process tree every 0.2 s,
+  including runtime/context/allocator allocations; it is not an exact allocator
+  high-water mark.
+- Earlier T3-T8 small-case results: `../../docs/gpu_on_the_fly_assessment_20261201.md`;
+  artifacts in `/home/penzias/scanvolver_gpu_geometry_results_20261201`.
+- P2 review fixes: `../../docs/gpu_p2_assessment_20261202.md`; results in
+  `/home/penzias/scanvolver_gpu_p2_results_20261202`, checkout
+  `/home/penzias/scanvolver_gpu_p2_20261202`.
+- Fresh-clone run of 25 scripts at `2b25f5b`:
+  `/home/penzias/scanvolver_multidet_small_case_results_20261201/github_tests_20261204`.
+  Its `test_hwp_config` and `test_large_metadata` failures were outdated test
+  expectations, corrected in the scripts here; `test_input_fixture_copy` passed
+  only with the symlinked source described above. The quickstart record for this
+  README is in `/home/penzias/scanvolver_github_test_review_fixes_results_20261204`.
+
+`reference_buffer.jl` (published, included by tests) independently combines
+per-detector RHS and real normal matrices using CPU pointings and existing mean
+moments. The stored source beam of the historical benchmarks is an existing
+synthetic Gaussian truncated to m<=30;
 it is not a measured instrument beam. Representative-region agreement,
 engineering Float32 errors, and a successful multiprocess test do not certify
 scientific tolerances or full-mission production runtime. The report provides
 the evidence needed for those later decisions.
-
-P2 review fixes and reproduction: `docs/gpu_p2_assessment_20261202.md`,
-`run_p2_checks.py --help`, `benchmark_ring_band.jl`. Results are under
-`/home/penzias/scanvolver_gpu_p2_results_20261202`; the P2 checkout is
-`/home/penzias/scanvolver_gpu_p2_20261202`. Earlier results retain their recorded commits.

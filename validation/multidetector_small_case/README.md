@@ -19,26 +19,78 @@ every script reads it. Nothing here changes the package.
   defined in the pointing frame, so no coordinate rotation appears anywhere.
 - No HWP. Falcons exact (analytic) attitude for the main inputs.
 
-## Reproduce
+## Files in this directory
 
-Results live outside the repository, in
-`/home/penzias/scanvolver_multidet_small_case_results_20261201`
-(`RES`). `D` is this directory. Falcons is a pinned clone (`239f9a6`, v1.1.0) in
-`RES/Falcons.jl`, with its own environment `RES/falcons_env`.
+| File | Purpose |
+| --- | --- |
+| `config.toml` | Case definition: harmonics, skies, scan, detectors, convolution settings, historical tolerances |
+| `generate_harmonics.py` | Writes the harmonic inputs `sky_alm.h5` and `beam_alm.h5` |
+| `generate_pointings.jl` | Optional: CPU Falcons pointing files for the T4 geometry check |
+
+The GPU validation tests in `../gpu_pointing_geometry` read `config.toml` and the
+generated harmonics; see the
+[quickstart](../gpu_pointing_geometry/README.md#quickstart-from-a-fresh-checkout)
+there for the full sequence.
+
+## Generate the harmonic inputs
+
+From the repository root, with a new output directory:
 
 ```sh
+S=validation/multidetector_small_case
+python3 -I $S/generate_harmonics.py $S/config.toml /path/to/new/inputs
+```
+
+This needs Python 3.11 or newer (`tomllib`) with numpy, h5py, healpy and
+litebird_sim; the recorded inputs used litebird_sim 0.18.0. `sky_alm.h5` holds
+`alm_teb` with h5py shape `(sky, 3, nalm)`, drawn from the seeded recipe in
+`[sky]`. `beam_alm.h5` holds `blm_teb` with shape `(beam, 3, nalm)` in the same
+full healpy packing (zeros above `bnmax`), plus `blm_teb_mmax` as litebird_sim
+returned it. The script never overwrites an existing file.
+
+## Optional: pointing files for the T4 geometry check
+
+`generate_pointings.jl CONFIG OUTPUT_DIR` writes `pointings_<name>.h5` (exact
+mode, full span) and `crosscheck_falcons_interp_<name>.h5` (interpolated mode,
+first day) for every detector. Only `../gpu_pointing_geometry/runtests.jl` reads
+them. Prerequisites, not covered by the quickstart:
+
+- run it as `julia --project=FALCONS_ENV generate_pointings.jl CONFIG OUTPUT_DIR`
+  in an environment with Falcons, HDF5 and TOML where Falcons is a **git
+  checkout**. The script records `git rev-parse HEAD` of `pkgdir(Falcons)`, so
+  the URL-pinned package of the GPU validation project does not work;
+- the config must keep `mode = "exact"` and `hwp = "none"`;
+- the files hold about 0.27 GB of pointings for the two detectors.
+
+This step was not rerun when these instructions were written; the recorded run
+used a pinned Falcons clone (`239f9a6`, v1.1.0) in its own environment.
+
+## Historical record (not runnable from this checkout)
+
+The sections below record results of the first multi-detector checks. Their
+analysis scripts are **not part of this repository**:
+`crosscheck_lbs_pointings.py`, `summarize_inputs.py`, `smoke_single_detector.jl`,
+`explore_conditioning.jl`, `t2a_algebra.jl`, `t2b_reference.py`,
+`t2b_settings.sh`, `t2b_compare.py`, `t5_chunks.jl` and `float32_map_check.py`.
+Their command lines are kept as text for provenance only. Results live on
+penzias2 in `/home/penzias/scanvolver_multidet_small_case_results_20261201`
+(`RES`); `D` was this directory in the development checkout. Falcons was a
+pinned clone (`239f9a6`, v1.1.0) in `RES/Falcons.jl`, with its own environment
+`RES/falcons_env`. The recorded generation was:
+
+```text
 julia --project=$RES/falcons_env $D/generate_pointings.jl $D/config.toml $RES/inputs
 P=/home/penzias/anaconda3/envs/lbs_subpix/bin/python   # litebird_sim 0.18.0, ducc0 0.41.0
 $P -I $D/generate_harmonics.py $D/config.toml $RES/inputs
-$P -I $D/crosscheck_lbs_pointings.py $D/config.toml $RES/inputs
-$P -I $D/summarize_inputs.py $D/config.toml $RES/inputs
-julia --project=<this worktree> $D/smoke_single_detector.jl $D/config.toml $RES/inputs $RES/smoke 0
+$P -I $D/crosscheck_lbs_pointings.py $D/config.toml $RES/inputs      # not published
+$P -I $D/summarize_inputs.py $D/config.toml $RES/inputs              # not published
+julia --project=<this worktree> $D/smoke_single_detector.jl $D/config.toml $RES/inputs $RES/smoke 0   # not published
 ```
 
-Every script refuses to overwrite an existing output. `input_summary.json`
+Every script refused to overwrite an existing output. `input_summary.json`
 records the sha256 of every input file.
 
-## Results of the first generation (2026-12-01)
+### Results of the first generation (2026-12-01)
 
 - Falcons interpolated mode vs litebird_sim (delta_time_s = 60, first day): max
   direction difference 1.8e-15 rad, max psi difference 5.8e-15 rad.
@@ -57,7 +109,7 @@ records the sha256 of every input file.
 `explore_conditioning.jl` is the exploration that chose the spans: with 7 days
 only 5% of single-detector pixels passed `rcond`.
 
-## T2a: algebraic check of the combination
+### T2a: algebraic check of the combination
 
 `t2a_algebra.jl` builds the detector-combined maps in two ways and checks them
 against two independent references (see the header of the script):
@@ -70,7 +122,9 @@ against two independent references (see the header of the script):
   the merged scan with samples replicated 2:5 (= weights 1:2.5);
 - single-detector pixels against the smoke maps.
 
-```sh
+Recorded commands (historical; script not published):
+
+```text
 julia --project=<this worktree> $D/t2a_algebra.jl $D/config.toml $RES/inputs $RES/smoke $RES/t2a 0 hit-weighted
 julia --project=<this worktree> $D/t2a_algebra.jl $D/config.toml $RES/inputs $RES/smoke $RES/t2a_hit_agnostic 1 hit-agnostic
 ```
@@ -106,7 +160,7 @@ outcome held (exit 0), and all map datasets are bit-identical to `$RES/t2a` and
 `$RES/t2a_hit_agnostic`. With the tolerance set to 1e-16 the same run exits 1
 (`$RES/probe_exit`).
 
-## T2b: physical check against litebird_sim/ducc0
+### T2b: physical check against litebird_sim/ducc0
 
 `t2b_reference.py` makes the reference: the TOD of every detector and sky from
 `ducc0.totalconvolve.Interpolator`, called exactly as litebird_sim calls it
@@ -118,7 +172,9 @@ and agree exactly. `t2b_settings.sh` runs the smoke and T2a scripts at several
 `(kappa, beta_order)`; `t2b_compare.py` applies the criteria in its header and
 exits 1 if one fails.
 
-```sh
+Recorded commands (historical; scripts not published):
+
+```text
 $P -I $D/t2b_reference.py $D/config.toml $RES/inputs $RES/t2b/reference
 # same with t2b_reference_epsilon = 1e-12 in a config copy -> $RES/t2b/reference_eps1e-12
 $D/t2b_settings.sh $D/config.toml $RES/inputs $RES/t2b <worktree> 0 4:16 6:16 8:16 12:16 16:16
@@ -166,7 +222,7 @@ After the Codex review of `de2af89`:
   exits 1 and lists the ten missing settings; an impossible litebird_sim limit
   exits 1 and writes no reference.
 
-## T5: moments accumulated over time chunks
+### T5: moments accumulated over time chunks
 
 `t5_chunks.jl` splits each detector's time stream into 6 equal, 60 equal and 17
 uneven chunks (the uneven split starts with chunks of 1 and 2 samples), builds the
@@ -176,7 +232,9 @@ existing hit-averaged moments `H_c` of every chunk and ring, and accumulates
 units, `max |S - S_ref| / N_p` over pixels and moment entries (every entry of a
 hit-averaged moment has modulus <= 1).
 
-```sh
+Recorded command (historical; script not published):
+
+```text
 julia --project=<this worktree> $D/t5_chunks.jl $D/config.toml $RES/inputs $RES/t5_r3 0
 ```
 
@@ -206,7 +264,7 @@ compared with a Float64 truth in the other basis; `$RES/t5_r3` is the corrected
 comparison. The Float32 rule (`t5_float32_max_ratio_to_unsplit = 1.0`) is a
 regression condition only.
 
-## Float32 maps against the reference (report only)
+### Float32 maps against the reference (report only)
 
 `float32_map_check.py` compares single-detector maps from
 `smoke_single_detector.jl` with `precision = "Float32"` with the ducc0 reference
