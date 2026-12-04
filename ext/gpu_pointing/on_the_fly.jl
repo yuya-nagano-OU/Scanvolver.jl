@@ -178,14 +178,14 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                        reclaim_per_band::Bool=true,sky_batch_size::Int=8,beam_cache_budget::Int=256<<20,sky_cache_budget::Int=2<<30,
                        max_pixels::Int=typemax(Int),device_budget_bytes::Int=0,
                        band_limit::Int=typemax(Int),resume::Bool=false,block_indices=nothing,progress_callback=nothing,block_partition::Tuple{Int,Int}=(0,1),group_beams::Bool=true,
-                       execution_plan=nothing)
+                       execution_plan=nothing,plan_cache_budget::Int=8<<20)
     cfg=deepcopy(cfg)
     wall_started=time()
     assert_pinned_environment()
     selection in (:coverage,:full) || throw(ArgumentError("unknown selector"))
     band_rings>0 && l_tile>0 && chunk_capacity>=coverage_block>0 || throw(ArgumentError("invalid block dimensions"))
     sky_batch_size>0 || throw(ArgumentError("sky_batch_size must be positive"))
-    metadata_budget>=0 && workspace_limit>=0 && device_budget_bytes>=0 || throw(ArgumentError("budgets must be nonnegative"))
+    metadata_budget>=0 && workspace_limit>=0 && device_budget_bytes>=0 && plan_cache_budget>=0 || throw(ArgumentError("budgets must be nonnegative"))
     sort(detector_order)==collect(eachindex(cfg["detector"])) || throw(ArgumentError("detector order must be a permutation"))
     mkpath(output_dir)
     target=joinpath(output_dir,"maps.h5");summary_path=joinpath(output_dir,"summary.toml")
@@ -203,14 +203,14 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
         execution_plan===nothing || decode_execution_layout(execution_plan)==saved.blocks ||
             throw(ArgumentError("execution plan differs from the saved checkpoint layout"))
         work=restore_pixel_blocks(cp,mp,saved.blocks,saved.l_tile;budget_bytes=device_budget_bytes,
-                                  chunk_capacity,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true)
+                                  chunk_capacity,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true,plan_cache_budget)
     elseif execution_plan!==nothing
         blocks=decode_execution_layout(execution_plan)
         work=restore_pixel_blocks(cp,mp,blocks,l_tile;budget_bytes=device_budget_bytes,
-                                  chunk_capacity,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true)
+                                  chunk_capacity,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true,plan_cache_budget)
     else
         work=plan_pixel_blocks(cp,mp;band_rings,max_pixels,budget_bytes=device_budget_bytes,
-                               chunk_capacity,l_tile,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true)
+                               chunk_capacity,l_tile,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true,plan_cache_budget)
     end
     requested_l_tile=l_tile
     l_tile=work.l_tile
@@ -226,7 +226,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     execution_plan===nothing || fingerprint==execution_plan["run_fingerprint"] ||
         throw(ArgumentError("execution plan input, config, source or execution parameters changed; plan again before a new run"))
     setup_started=wall_started
-    grid=writer=device_table=rd=nothing;completed=false
+    grid=writer=device_table=rd=plan_cache=nothing;completed=false
     try
     writer=open_checkpoint(target,12h["nside"]^2,ndet,nsky,work.blocks,fingerprint,provenance;resume,verify_hits=true)
     file,ds,run_state=writer.file,writer.ds,writer.state
@@ -237,6 +237,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     rd=ringd_context(cp;precision=T)
     context=(device=device,table=device_table,ringd=rd)
     grid=PixelGrid(h["nside"])
+    plan_cache=DevicePlanCache(observations;coordinates=coordinate_system(cfg),max_chunk_samples=chunk_capacity,budget=plan_cache_budget)
     npix=12h["nside"]^2
     if !resume
     HDF5.attributes(file)["input_pointing_cache_required"]=false
@@ -279,8 +280,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
         for (d,det) in enumerate(dets)
             path=joinpath(output_dir,"coverage_$(d).h5");push!(coverage_paths,path)
             begin # Every partial/full/worker execution receives an independent hit prepass.
-                plan=DevicePlan(observations[d];coordinates=coordinate_system(cfg),max_chunk_samples=chunk_capacity)
-                try
+                with_device_plan(plan_cache,d) do plan
                     if resume && ispath(path)
                         cv=load_coverage(path)
                         cv.signature==scan_signature(plan,grid,1) || throw(ArgumentError("cached coverage does not match this observation"))
@@ -298,7 +298,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                     if counts["cached_metadata_bytes"]+bytes<=metadata_budget
                         cached[d]=cv;counts["cached_metadata_bytes"]+=bytes
                     end
-                finally;close!(plan);end
+                end
             end
         end
         for (band_number,block) in enumerate(work.blocks)
@@ -337,9 +337,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                         counts["beam_group_applications"]+=1
                         for (detector_number,d) in enumerate(group)
                             detector_number==1 || reset_batch!(batch_state)
-                            plan=nothing
-                            try
-                                plan=DevicePlan(observations[d];coordinates=coordinate_system(cfg),max_chunk_samples=chunk_capacity)
+                            with_device_plan(plan_cache,d) do plan
                                 counts["moment_states"]+=length(modes)
                                 cv=haskey(cached,d) ? cached[d] : load_coverage(coverage_paths[d])
                                 ids=selection==:coverage ? selected_blocks(cv,plan,grid,pixels) : Int32[]
@@ -376,7 +374,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                                     end
                                     timing["moment_grouping"]+=elapsed
                                 end
-                            finally;plan===nothing || close!(plan);end
+                            end
                         end
                         if T===Float32 && !isempty(group_sums)
                             elapsed=@elapsed begin
@@ -503,7 +501,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                      "detector_order"=>detector_order,"group_beams"=>group_beams,"detector_groups"=>groups,"moment_buffers"=>moment_buffers,"group_moment_buffers"=>group_moment_buffers,"group_moment_precision"=>group_moment_buffers>0 ? "Float64" : "none","valid_pixels"=>valid_pixels,"bands"=>band_records,
                      "hwp_enabled"=>use_hwp,"hwp_response"=>cfg["scan"]["hwp"],
                      "precision"=>string(T),"statistics_precision"=>"Float64","beta_max"=>Float64(mp.beta_max),
-                     "sky_bank"=>sky_cache_summary(sky_cache),"beam_bank"=>cache_summary(beam_cache),"run_fingerprint"=>fingerprint,"resumed_blocks"=>resumed_blocks,
+                     "sky_bank"=>sky_cache_summary(sky_cache),"beam_bank"=>cache_summary(beam_cache),"plan_cache"=>plan_cache_summary(plan_cache),"run_fingerprint"=>fingerprint,"resumed_blocks"=>resumed_blocks,
                      "device"=>device,"partition_rank"=>rank,"partition_count"=>parts,
                      "completed_blocks"=>count(==(1),done),"planned_blocks"=>length(work.blocks),
                      "planned_max_pixels"=>work.max_pixels,"estimated_peak_bytes"=>work.estimated_peak_bytes,
@@ -524,8 +522,12 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
             end
         finally
             try
-                grid===nothing || close!(grid)
-                rd===nothing || free_ringd_context!(rd)
+                try
+                    plan_cache===nothing || close!(plan_cache)
+                finally
+                    grid===nothing || close!(grid)
+                    rd===nothing || free_ringd_context!(rd)
+                end
             finally
                 if device_table!==nothing
                     CUDA.unsafe_free!(device_table.coefficients);CUDA.unsafe_free!(device_table.pair_lookup)
