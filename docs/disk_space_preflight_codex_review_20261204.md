@@ -36,6 +36,10 @@ Claudeの`run_stage1.sh`はJuliaの直後に`echo`を実行していたため、
 
 ## 最終検証
 
+**レビュー完了。関連851 assertionsが合格**（Claudeの既完了474、Codexが引き継いだ377）。実装本体の追加修正は不要。
+再実行は9ジョブすべて終了コード0。内訳は新規2GPU 28、保存分割の再開107、checkpoint 29、既存並列20、部分マージ9、
+hit検証7、mode metadata 7、並列プランナー19、自動プランナー151。
+
 最終件数・各プロセスの終了コード・各ログのSHA256は`audit.json`および`codex_review/status.json`を正とする。
 新しい検証はユーザー指示に従ってCUDA.jl 6.5.1のみで実行した。CUDA.jl 5は再検証していない。
 
@@ -43,6 +47,18 @@ Claudeの`run_stage1.sh`はJuliaの直後に`echo`を実行していたため、
 既存の保存済み分割・checkpoint・部分マージ・hit検証・mode metadataの回帰。
 Python+h5pyで実際のHDF5 shape/chunk/typeからraw byte量を独立に再計算し、確保バイトと実ファイルサイズを監査する。
 入力の実体性・不変、CUDA/Falcons pin、測定時の`src/`と`ext/`も照合する。
+
+監査は122個のHDF5を確認し、現在のソースで書かれた53個のcheckpointの来歴が一致した。
+checkpointの観測metadata量は、この試験範囲では設定文字列分を除いた概算余裕の最大26.7%だった。
+実データのGPU回帰はlmax64/nside8〜32、確保方式のCPU試験は最大196,608画素・32検出器・4スカイ。
+大検出器数の本番ファイルを実際に全確保する試験ではない。
+
+```bash
+cd /home/penzias/scanvolver_disk_space_preflight_20261204
+/home/penzias/anaconda3/envs/lbs_subpix/bin/python -I \
+  validation/gpu_pointing_geometry/audit_disk_space_preflight.py \
+  /home/penzias/scanvolver_disk_space_preflight_results_20261204 3dd8b8c
+```
 
 ```text
 worktree /home/penzias/scanvolver_disk_space_preflight_20261204
