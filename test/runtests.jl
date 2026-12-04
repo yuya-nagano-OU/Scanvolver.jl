@@ -3681,6 +3681,56 @@ end
     end
 end
 
+@testset "ringD Float32 seeds" begin
+    # Each Float32 seed d^{l0}_{mM} (l0 = max(|m|, M)) must be one rounding of the
+    # Float64 seed, and the low-l chains must carry no common scale error. Before
+    # the seed was built in Float64, a Float32 60*log(2) made every seed in
+    # (2^-60, 1) 1.79e-6 too small: seed errors reached 4e-6 to 1e-5 and the
+    # chain medians of Float32/Float64 - 1 were -1.3e-6 to -2.2e-6 at every angle
+    # (mean -1.7e-6), a large-scale gain on every Float32 map. With Float64
+    # seeds: seed errors <= 6e-8, medians within +-2.6e-7 (cos(beta) is still
+    # rounded to Float32), mean 1.5e-8. The angles are exact Float32 values.
+    function middle(values)
+        sorted = sort(values)
+        count = length(sorted)
+        return isodd(count) ? sorted[(count + 1) ÷ 2] :
+            (sorted[count ÷ 2] + sorted[count ÷ 2 + 1]) / 2
+    end
+    cp = ConvolutionParams(nside_output=16, lstop=32, lmax=32, bnmax=8, κ=4)
+    if CUDA.functional()
+        Mmax = calc_Mmax(cp, cp.lstop)
+        chain_medians = Float64[]
+        for angle in (0.05, 0.41, 0.84, 1.2748, pi / 2, 2.3, 3.09)
+            beta = Float64(Float32(angle))
+            ringd64 = Array(CUDA.@sync _ringd_gpu(cp, beta))
+            ringd32 = Array(CUDA.@sync _ringd_gpu(cp, beta; precision=Float32))
+            value(ringd, l, m, M) = Float64(real(ringd[m + l + 1, M + min(Mmax, l) + 1, l + 1]))
+
+            seed_errors = Float64[]
+            for M in 0:Mmax, m in -cp.lstop:cp.lstop
+                l0 = max(abs(m), M)
+                expected = value(ringd64, l0, m, M)
+                abs(expected) > 1e-30 || continue
+                push!(seed_errors, value(ringd32, l0, m, M) / expected - 1)
+            end
+            @test length(seed_errors) > 100
+            @test maximum(abs, seed_errors) <= 2.5e-7
+
+            chain_errors = Float64[]
+            for l in 2:20, M in -min(Mmax, l):min(Mmax, l), m in -l:l
+                expected = value(ringd64, l, m, M)
+                abs(expected) > 1e-3 || continue
+                push!(chain_errors, value(ringd32, l, m, M) / expected - 1)
+            end
+            push!(chain_medians, middle(chain_errors))
+            @test abs(chain_medians[end]) <= 6e-7
+        end
+        @test abs(sum(chain_medians) / length(chain_medians)) <= 2e-7
+    else
+        @test_throws ArgumentError _ringd_gpu(cp, 0.5; precision=Float32)
+    end
+end
+
 @testset "Wigner Chebyshev table against ringD and upload" begin
     cp = ConvolutionParams(
         nside_output=2,
