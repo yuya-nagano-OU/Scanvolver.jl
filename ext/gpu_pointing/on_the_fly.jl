@@ -73,6 +73,15 @@ function load_coverage(path)
     end
 end
 
+"Inputs of Scanvolver's shared on-disk schema estimate for one run directory."
+function disk_layout(cfg,nsky,nblocks,observations,coverage_block)
+    nside=cfg["harmonics"]["nside"]
+    nside isa Integer && !(nside isa Bool) && nside>0 || throw(ArgumentError("invalid nside"))
+    npix=Base.Checked.checked_mul(12,Base.Checked.checked_mul(Int(nside),Int(nside)))
+    (;npix,ndet=length(cfg["detector"]),nsky,nblocks,nsamples=[Int(o.n_samples) for o in observations],
+      coverage_block,verify_hits=true,config_bytes=sizeof(sprint(io->TOML.print(io,cfg;sorted=true))))
+end
+
 function solve_raw(rhs,weight,h2sum,h4sum,rcond)
     skies,_,pcount,_=size(rhs)
     maps=fill(NaN,skies,3,pcount);ic=zeros(pcount)
@@ -178,7 +187,8 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                        reclaim_per_band::Bool=true,sky_batch_size::Int=8,beam_cache_budget::Int=256<<20,sky_cache_budget::Int=2<<30,
                        max_pixels::Int=typemax(Int),device_budget_bytes::Int=0,
                        band_limit::Int=typemax(Int),resume::Bool=false,block_indices=nothing,progress_callback=nothing,block_partition::Tuple{Int,Int}=(0,1),group_beams::Bool=true,
-                       execution_plan=nothing,plan_cache_budget::Int=8<<20)
+                       execution_plan=nothing,plan_cache_budget::Int=8<<20,
+                       disk_space_check::Bool=true,disk_space_only::Bool=false,disk_space_probe=SV.default_disk_probe)
     cfg=deepcopy(cfg)
     wall_started=time()
     assert_pinned_environment()
@@ -187,7 +197,6 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     sky_batch_size>0 || throw(ArgumentError("sky_batch_size must be positive"))
     metadata_budget>=0 && workspace_limit>=0 && device_budget_bytes>=0 && plan_cache_budget>=0 || throw(ArgumentError("budgets must be nonnegative"))
     sort(detector_order)==collect(eachindex(cfg["detector"])) || throw(ArgumentError("detector order must be a permutation"))
-    mkpath(output_dir)
     target=joinpath(output_dir,"maps.h5");summary_path=joinpath(output_dir,"summary.toml")
     !resume && any(ispath,(target,summary_path)) && throw(ArgumentError("output exists; use explicit resume"))
     band_limit>=0 || throw(ArgumentError("band_limit must be nonnegative"))
@@ -220,6 +229,17 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     rank,parts=block_partition
     parts>0 && 0<=rank<parts || throw(ArgumentError("invalid block partition"))
     selected_indices=Set(i for i in first(sort(selected_indices),min(band_limit,length(selected_indices))) if (i-1)%parts==rank)
+    # Before the output directory, checkpoint or coverage files are created or
+    # an existing checkpoint is opened for writing. Not part of the fingerprint.
+    disk=nothing
+    if disk_space_check || disk_space_only
+        layout=disk_layout(cfg,nsky,length(work.blocks),observations,coverage_block)
+        disk=SV.disk_space_report(SV.pointing_disk_requirement(output_dir;layout...,coverage=true);
+            probe=disk_space_probe,context="pointing output $(abspath(output_dir))")
+        disk_space_only && return merge(disk,(;layout))
+        disk.sufficient || throw(SV.InsufficientDiskSpaceError(disk))
+    end
+    mkpath(output_dir)
     fingerprint_settings=pointing_fingerprint_settings(;selection,coverage_block,chunk_capacity,l_tile,batch_size,
         detector_order,workspace_limit,group_beams,T,group_moment_buffers)
     fingerprint,provenance=run_fingerprint(cfg,input_dir,work.blocks,fingerprint_settings)
@@ -278,7 +298,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     cached=Dict{Int,CoverageTable}();coverage_paths=String[]
     start=time();band_records=Any[];last_ringd_ring=0
         for (d,det) in enumerate(dets)
-            path=joinpath(output_dir,"coverage_$(d).h5");push!(coverage_paths,path)
+            path=SV.pointing_coverage_path(output_dir,d);push!(coverage_paths,path)
             begin # Every partial/full/worker execution receives an independent hit prepass.
                 with_device_plan(plan_cache,d) do plan
                     if resume && ispath(path)
@@ -507,7 +527,8 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                      "planned_max_pixels"=>work.max_pixels,"estimated_peak_bytes"=>work.estimated_peak_bytes,
                      "device_budget_bytes"=>work.budget_bytes,"block_plan_source"=>resume ? "checkpoint" : execution_plan===nothing ? "automatic" : "parameter_planner",
                      "requested_l_tile"=>requested_l_tile,"requested_max_pixels"=>max_pixels,
-                     "streamed_output"=>true,"saved_sufficient_statistics"=>true)
+                     "streamed_output"=>true,"saved_sufficient_statistics"=>true,
+                     "disk_space"=>disk===nothing ? Dict("checked"=>false) : SV.disk_space_summary(disk))
         open(summary_path,"w") do io;TOML.print(io,summary);end
         completed=true
         return summary

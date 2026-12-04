@@ -4,11 +4,12 @@ using ..PointingCheckpoints,..GPUOnTheFly
 export parallel_case,merge_pointing_shards
 
 "Merge committed, disjoint pixel blocks without loading whole maps or sky banks."
-function merge_pointing_shards(paths,output_dir;resume::Bool=false,sky_batch_size::Int=8,require_complete::Bool=true)
+function merge_pointing_shards(paths,output_dir;resume::Bool=false,sky_batch_size::Int=8,require_complete::Bool=true,
+                               disk_space_check::Bool=true,disk_space_only::Bool=false,disk_space_probe=Scanvolver.default_disk_probe)
     sky_batch_size>0 || throw(ArgumentError("invalid merge sky batch size"))
     paths=abspath.([isdir(p) ? joinpath(p,"maps.h5") : p for p in paths])
     !isempty(paths) && allunique(paths) || throw(ArgumentError("shards must be nonempty and unique"))
-    mkpath(output_dir);target=abspath(joinpath(output_dir,"maps.h5"))
+    target=abspath(joinpath(output_dir,"maps.h5"))
     target in paths && throw(ArgumentError("merge output cannot overwrite an input shard"))
     summary_path=joinpath(output_dir,"summary.toml")
     !resume && any(ispath,(target,summary_path)) && throw(ArgumentError("merge output already exists"))
@@ -53,6 +54,17 @@ function merge_pointing_shards(paths,output_dir;resume::Bool=false,sky_batch_siz
         cfg=TOML.parse(provenance)["config"]
         config_path=joinpath(output_dir,"config.toml")
         ispath(config_path) && TOML.parsefile(config_path)!=cfg && throw(ArgumentError("merge config file differs"))
+        # Sources stay read-only. A new merged file is counted whole; resuming
+        # an existing merged checkpoint needs only the auxiliary allowance.
+        disk=nothing
+        if disk_space_check || disk_space_only
+            layout=(;npix=np,ndet=nd,nsky=ns,nblocks,verify_hits,config_bytes=sizeof(sprint(io->TOML.print(io,cfg;sorted=true))))
+            disk=Scanvolver.disk_space_report(Scanvolver.pointing_disk_requirement(output_dir;layout...,coverage=false);
+                probe=disk_space_probe,context="merged pointing output $(abspath(output_dir))")
+            disk_space_only && return merge(disk,(;layout))
+            disk.sufficient || throw(Scanvolver.InsufficientDiskSpaceError(disk))
+        end
+        mkpath(output_dir)
         writer=open_checkpoint(target,np,nd,ns,blocks,fingerprint,provenance;resume,verify_hits)
         writer.state[1]=UInt8(0);done=read(writer.done);resumed=count(==(1),done)
         if verify_hits
@@ -131,7 +143,8 @@ function merge_pointing_shards(paths,output_dir;resume::Bool=false,sky_batch_siz
         if !ispath(config_path);open(io->TOML.print(io,cfg;sorted=true),config_path,"w");end
         summary=Dict("status"=>"merged","complete"=>complete,"streamed_output"=>true,"saved_sufficient_statistics"=>true,
             "run_fingerprint"=>fingerprint,"num_skies"=>ns,"counts"=>Dict("selected_hits"=>selected),
-            "completed_blocks"=>count(==(1),read(writer.done)),"planned_blocks"=>nblocks,"resumed_blocks"=>resumed,"shards"=>paths,"wall_seconds"=>time()-started)
+            "completed_blocks"=>count(==(1),read(writer.done)),"planned_blocks"=>nblocks,"resumed_blocks"=>resumed,"shards"=>paths,"wall_seconds"=>time()-started,
+            "disk_space"=>disk===nothing ? Dict("checked"=>false) : Scanvolver.disk_space_summary(disk))
         open(io->TOML.print(io,summary;sorted=true),summary_path,"w")
         finished=true;return summary
     finally
@@ -157,22 +170,39 @@ function encode_options(kwargs)
     out
 end
 
+"""
+Aggregate every shard and the merged output before any worker starts. The
+block count comes from the workers' own planning code with the common budget,
+or from an existing shard checkpoint when resuming.
+"""
+function parallel_disk_report(cfg,input_dir,path,ids,budget,kwargs,probe)
+    shards=[joinpath(path,"gpu_$(id)") for id in ids]
+    k=get(kwargs,:resume,false) ? something(findfirst(s->ispath(joinpath(s,"maps.h5")),shards),1) : 1
+    dry=convolve_case(cfg,input_dir,shards[k];merge(values(kwargs),(;device=ids[k],device_budget_bytes=budget,
+        block_partition=(k-1,length(ids)),disk_space_only=true,disk_space_probe=probe))...)
+    files=vcat([Scanvolver.pointing_disk_requirement(s;dry.layout...,coverage=true) for s in shards]...,
+               Scanvolver.pointing_disk_requirement(path;dry.layout...,coverage=false))
+    report=Scanvolver.disk_space_report(files;probe,context="$(length(ids))-GPU pointing output $path (shards and merged output)")
+    merge(report,(;layout=dry.layout))
+end
+
 "Use one process per GPU, then stream disjoint committed blocks into one output."
-function parallel_case(cfg,input_dir,output_dir,devices;kwargs...)
+function parallel_case(cfg,input_dir,output_dir,devices;disk_space_check::Bool=true,disk_space_only::Bool=false,
+                       disk_space_probe=Scanvolver.default_disk_probe,kwargs...)
     cfg=deepcopy(cfg)
     ids=Int.(collect(devices))
     !isempty(ids) && allunique(ids) && all(i->0<=i<length(CUDA.devices()),ids) || throw(ArgumentError("invalid CUDA devices"))
     haskey(kwargs,:device) && throw(ArgumentError("choose devices or device, not both"))
     haskey(kwargs,:block_partition) && throw(ArgumentError("parallel runner owns block_partition"))
-    length(ids)==1 && return convolve_case(cfg,input_dir,output_dir;device=only(ids),kwargs...)
+    length(ids)==1 && return convolve_case(cfg,input_dir,output_dir;device=only(ids),disk_space_check,disk_space_only,disk_space_probe,kwargs...)
     options=encode_options(kwargs);resume=get(options,"resume",false)
-    path=abspath(output_dir);mkpath(path);cfg_path=joinpath(path,"config.toml")
+    # Workers recheck their own shard on the real filesystem. The aggregate
+    # below already counted their siblings, so they cannot all pass on the
+    # same free bytes.
+    options["disk_space_check"]=disk_space_check
+    path=abspath(output_dir);cfg_path=joinpath(path,"config.toml")
     !resume && any(ispath,(joinpath(path,"maps.h5"),joinpath(path,"summary.toml"))) && throw(ArgumentError("parallel output exists"))
-    if ispath(cfg_path)
-        resume && TOML.parsefile(cfg_path)==cfg || throw(ArgumentError("parallel output config exists or differs"))
-    else
-        open(io->TOML.print(io,cfg;sorted=true),cfg_path,"w")
-    end
+    ispath(cfg_path) && !(resume && TOML.parsefile(cfg_path)==cfg) && throw(ArgumentError("parallel output config exists or differs"))
     started=time();previous=CUDA.device();available=Int[]
     try
         for id in ids
@@ -183,6 +213,14 @@ function parallel_case(cfg,input_dir,output_dir,devices;kwargs...)
     finally;CUDA.device!(previous);end
     common=floor(Int,.7*minimum(available));requested=get(options,"device_budget_bytes",0)
     options["device_budget_bytes"]=requested>0 ? min(requested,common) : common
+    disk=nothing
+    if disk_space_check || disk_space_only
+        disk=parallel_disk_report(cfg,input_dir,path,ids,options["device_budget_bytes"],kwargs,disk_space_probe)
+        disk_space_only && return disk
+        disk.sufficient || throw(Scanvolver.InsufficientDiskSpaceError(disk))
+    end
+    mkpath(path)
+    ispath(cfg_path) || open(io->TOML.print(io,cfg;sorted=true),cfg_path,"w")
     processes=Any[];shards=String[];logs=String[]
     worker=joinpath(@__DIR__,"parallel_worker.jl");project=dirname(Base.active_project());julia=Base.julia_cmd()
     try
@@ -205,7 +243,10 @@ function parallel_case(cfg,input_dir,output_dir,devices;kwargs...)
     failures=findall(p->!success(p),processes)
     isempty(failures) || error("GPU workers failed; resume their checkpoints after inspecting "*join(logs[failures],", "))
     require_complete=!haskey(options,"block_indices") && get(options,"band_limit",typemax(Int))==typemax(Int)
-    summary=merge_pointing_shards(shards,path;resume,sky_batch_size=get(options,"sky_batch_size",8),require_complete)
+    summary=merge_pointing_shards(shards,path;resume,sky_batch_size=get(options,"sky_batch_size",8),require_complete,
+                                  disk_space_check,disk_space_probe)
+    summary["merge_disk_space"]=summary["disk_space"]
+    summary["disk_space"]=disk===nothing ? Dict("checked"=>false) : Scanvolver.disk_space_summary(disk)
     summary["devices"]=ids;summary["worker_logs"]=logs;summary["wall_seconds"]=time()-started
     open(io->TOML.print(io,summary;sorted=true),joinpath(path,"summary.toml"),"w")
     summary

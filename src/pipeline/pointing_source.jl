@@ -14,6 +14,18 @@ of the bank size; each pixel block's detector operator is reused across batches.
 Other controls include `band_rings`, `coverage_block`, `chunk_capacity`, `l_tile`,
 `max_pixels`, `device_budget_bytes`, `workspace_limit`, `metadata_budget`,
 `selection`, `detector_order` and `device`. Existing output is never overwritten.
+
+Disk space is checked after planning and before the output directory,
+checkpoint or coverage files are created or an existing checkpoint is opened
+for writing. The estimate (`pointing_disk_requirement`) counts only files that
+do not exist yet, so resuming a pre-allocated checkpoint needs no second copy.
+With `devices=[...]`, shards and the merged output are summed per filesystem
+before any worker starts. A shortage raises `InsufficientDiskSpaceError`; the
+summary records the preflight under `disk_space`. `disk_space_only=true`
+returns the `disk_space_report` without creating anything, `disk_space_check=false`
+skips the check, and `disk_space_probe(path)` replaces the free-space
+observation (for example in tests). This is not a reservation: other
+processes, quotas or later I/O failures can still exhaust the space.
 """
 function convolve_pointing_to_hdf5 end
 
@@ -39,6 +51,11 @@ For restart planning, `resume_from` is the checkpoint file (or its directory).
 Its saved numerical controls and block layout are reused, checked against
 current input/source provenance and the current memory budget. Incompatible
 manual overrides are rejected. Inputs and checkpoints are kept read-only.
+
+`plan.disk_space` lists the files the planned run would create, with bytes by
+role and in total (`required_bytes`): paths are relative to the future output
+directory for a new run, or absolute and existence-based for `resume_from`.
+No free space is probed; execution checks the real filesystem again.
 """
 function plan_pointing_convolution end
 
@@ -53,5 +70,8 @@ explicit partial output; the normal reader rejects it unless requested.
 
 `convolve_pointing_to_hdf5(...; devices=[0,1])` runs one process per GPU and
 uses this merge automatically, with checkpoints for every worker and the merge.
+The same `disk_space_check`, `disk_space_only` and `disk_space_probe` keywords
+apply: a new merged file is checked after the read-only shard validation and
+before the destination is created; resuming an existing merge needs no copy.
 """
 function merge_pointing_hdf5 end

@@ -41,6 +41,7 @@ include("pipeline/convolve_to_hdf5.jl")
 include("pipeline/detector_groups.jl")
 include("pipeline/pointing_source.jl")
 include("pipeline/pointing_hdf5.jl")
+include("pipeline/disk_space.jl")
 
 export ConvolutionParams, Angles, show_cp
 export PreparedAlm, prepare_alm, alm_slice
@@ -73,6 +74,7 @@ export RingConvolution, ring_stokes
 export convolve_to_hdf5, read_ring_hdf5
 export convolve_pointing_to_hdf5, read_pointing_hdf5, merge_pointing_hdf5
 export plan_pointing_convolution
+export pointing_checkpoint_bytes, pointing_disk_requirement, disk_space_report, InsufficientDiskSpaceError
 export convolve_detector_groups_to_hdf5, detector_group_batches
 export grouped_ring_stokes, reduce_detector_accumulators, read_group_ring_hdf5
 
