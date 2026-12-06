@@ -177,8 +177,12 @@ storage. The planner counts these buffers and splits pixels when needed; the
 workspace cap and direct fallback remain active. `moment_buffers` and
 `footprint_payload_bytes` expose the chosen storage.
 
-Pointing geometry remains Float64. Float32 selects moment/operator/harmonic
-arithmetic while preserving Float64 psi/HWP demodulation and statistics.
+Pointing geometry remains Float64. GPU ringD angles, trigonometric functions,
+seeds and recurrences also use Float64; a Float32 run stores ringD directly in
+`ComplexF32`, without an additional Float64 ringD buffer. This avoids the
+high-l polar errors caused by rounding the ring cosine to Float32.
+Float32 selects moment/operator/harmonic arithmetic while preserving Float64
+psi/HWP demodulation and statistics.
 Maps and raw RHS are stored as Float64/ComplexF64. Float32's scientific error
 tolerance remains a user decision; see the measured comparisons in the report.
 

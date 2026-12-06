@@ -21,6 +21,11 @@ The package can be loaded and its CPU preparation/reference routines can be
 tested without a GPU. Functions whose names end in `_gpu` and the `*_to_hdf5`
 drivers require `CUDA.functional() == true`.
 
+GPU ringD angles, trigonometric functions, seeds and recurrences are evaluated
+in Float64 for both output precisions. `precision=Float32` keeps the ringD
+buffer in `ComplexF32` and uses Float32 for downstream moments, operators and
+harmonic contractions. No additional Float64 ringD buffer is allocated.
+
 ## Installation
 
 Scanvolver.jl is not registered in Julia's General registry. Install it directly
@@ -76,6 +81,8 @@ to an HDF5 file ring by ring.
 
 ## Documentation
 
+- [GPU ringD precision](docs/ringd_precision.md): Float64 recurrence with
+  Float32 storage, polar accuracy regression and measured map differences.
 - [Rotating HWP convolution](docs/hwp_convolution.md): Mueller mixing, 0f/2f/4f focal-plane Mueller tables in the form of Patanchon et al., the `2ψ+4η` convention, phase-bearing scans, and V=0 scope.
 - [Kappa estimation](docs/kappa_estimation.md): choose a candidate Fourier band
   with `estimate_kappa(; nside, lmax, nmax)` on the CPU (default `ε=1e-5`,
