@@ -112,8 +112,9 @@ end
         (logabs += Float64(pow_c) * log(abs(cosine_half)))
     pow_s > 0 &&
         (logabs += Float64(pow_s) * log(abs(sine_half)))
-    # The seed is evaluated in Float64 for every compute precision; only the
-    # normalized mantissa is rounded to T, and the recursion stays in T. Built
+    # The seed is evaluated in Float64; only the normalized mantissa is rounded
+    # to the caller's T. The ringD kernel requests Float64 even when its output
+    # buffer is ComplexF32. Built
     # in Float32, the scale constant Float32(60)*log(Float32(2)) is 1.79e-6
     # below 60*log(2), so every seed in (2^-60, 1), and with it the whole l
     # chain of that (m, M), came out 1.79e-6 too small. The Float32 logs of the
@@ -201,12 +202,12 @@ function _ringd_recursion_kernel!(
     seed_log_coefficient,
     seed_pow_c,
     seed_pow_s,
-    beta::T,
+    beta::Float64,
     lstart::Int32,
     lstop::Int32,
     Mmax_global::Int32,
     pair_count::Int32,
-) where {T<:_GPU_RECURSION_PRECISIONS}
+)
     pair_index =
         (blockIdx().x - Int32(1)) * blockDim().x + threadIdx().x
     pair_index > pair_count && return nothing
@@ -217,10 +218,14 @@ function _ringd_recursion_kernel!(
     cosine_beta = cos(beta)
     cosine_half = cos(0.5 * Float64(beta))
     sine_half = sin(0.5 * Float64(beta))
-    previous_x = zero(T)
+    # Keep the angle, cosine and recurrence in Float64. Near either pole,
+    # rounding cos(beta) to Float32 perturbs high-l Wigner d by much more than
+    # one Float32 output ulp. Convert only when storing into ringd; no extra
+    # Float64 ringD buffer is allocated for ComplexF32 output.
+    previous_x = 0.0
     previous_exponent = Int32(0)
     @inbounds current_x, current_exponent = _gpu_lmin_seed_scaled(
-        seed_sign[pair_index],
+        Float64(seed_sign[pair_index]),
         seed_log_coefficient[pair_index],
         seed_pow_c[pair_index],
         seed_pow_s[pair_index],
@@ -235,7 +240,7 @@ function _ringd_recursion_kernel!(
         column = M + Mmax_l + Int32(1)
         value = _gpu_scaled_to_float(current_x, current_exponent)
         @inbounds ringd[row, column, l_index] =
-            Complex{T}(value, zero(T))
+            ComplexF64(value, 0.0)
         if !(m == Int32(0) && M == Int32(0))
             mirror_row = -m + l0 + Int32(1)
             mirror_column = -M + Mmax_l + Int32(1)
@@ -244,12 +249,12 @@ function _ringd_recursion_kernel!(
                 mirror_row,
                 mirror_column,
                 l_index,
-            ] = Complex{T}(mirror_value, zero(T))
+            ] = ComplexF64(mirror_value, 0.0)
         end
     end
 
     for l in l0:(lstop - Int32(1))
-        f0, f1, f2 = _gpu_l_step_coefficients(l, m, M, T)
+        f0, f1, f2 = _gpu_l_step_coefficients(l, m, M, Float64)
         current_aligned, previous_aligned, exponent =
             _gpu_align_scaled_terms(
                 current_x,
@@ -274,7 +279,7 @@ function _ringd_recursion_kernel!(
         column = M + Mmax_l + Int32(1)
         value = _gpu_scaled_to_float(current_x, current_exponent)
         @inbounds ringd[row, column, l_index] =
-            Complex{T}(value, zero(T))
+            ComplexF64(value, 0.0)
         if !(m == Int32(0) && M == Int32(0))
             mirror_row = -m + next_l + Int32(1)
             mirror_column = -M + Mmax_l + Int32(1)
@@ -283,7 +288,7 @@ function _ringd_recursion_kernel!(
                 mirror_row,
                 mirror_column,
                 l_index,
-            ] = Complex{T}(mirror_value, zero(T))
+            ] = ComplexF64(mirror_value, 0.0)
         end
     end
     return nothing
@@ -307,7 +312,7 @@ function _compute_ringd_recursion_gpu!(
         plan.log_coefficient,
         plan.pow_c,
         plan.pow_s,
-        T(beta),
+        Float64(beta),
         Int32(cp.lstart),
         Int32(cp.lstop),
         Int32(calc_Mmax(cp, cp.lstop)),
@@ -352,6 +357,11 @@ end
 
 Allocate the seed plan and the ringD buffer once for a whole sphere. Release it
 with `free_ringd_context!`.
+
+`precision` selects the output storage (`ComplexF32` or `ComplexF64`). The ring
+angle, trigonometric functions, seed and recurrence are evaluated on the GPU in
+Float64 for either storage type. Float32 storage is rounded only on output and
+does not require an additional Float64 ringD buffer.
 """
 function ringd_context(
     cp;

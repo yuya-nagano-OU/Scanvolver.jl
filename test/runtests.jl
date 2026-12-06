@@ -3688,8 +3688,9 @@ end
     # (2^-60, 1) 1.79e-6 too small: seed errors reached 4e-6 to 1e-5 and the
     # chain medians of Float32/Float64 - 1 were -1.3e-6 to -2.2e-6 at every angle
     # (mean -1.7e-6), a large-scale gain on every Float32 map. With Float64
-    # seeds: seed errors <= 6e-8, medians within +-2.6e-7 (cos(beta) is still
-    # rounded to Float32), mean 1.5e-8. The angles are exact Float32 values.
+    # seeds the common gain disappeared. The complete recurrence now also uses
+    # Float64; high-l polar accuracy is checked in test_ringd_precision.jl.
+    # This older seed test intentionally uses exactly representable Float32 angles.
     function middle(values)
         sorted = sort(values)
         count = length(sorted)
@@ -3730,6 +3731,8 @@ end
         @test_throws ArgumentError _ringd_gpu(cp, 0.5; precision=Float32)
     end
 end
+
+include("test_ringd_precision.jl")
 
 @testset "Wigner Chebyshev table against ringD and upload" begin
     cp = ConvolutionParams(
