@@ -972,3 +972,151 @@ and 2.19 / 2.25 / 2.20e-6 for the automatic choice, at both counts. Automatic mi
 default is at most 1.05e-6 of max|m64|. The study run differs from Codex's run at the
 same settings by 1.1-2.8e-7 of max|m64| and is not bit-identical (the known
 nondeterministic order of addition).
+
+### `review_plan_reuse/`: review of the DevicePlan reuse, Codex commit `91a7627` (2026-12-04)
+
+Codex's `codex/reuse-device-plans-20261204` (`379a688..91a7627`, implementation
+`f97790a`) keeps each detector's `DevicePlan` for the whole run, within
+`plan_cache_budget` (default 8 MiB), and replaces the full Manifest check on every
+borrow with a comparison of the environment files' size, mtime, ctime and inode. No
+findings. One usage note: a plan is accounted at 3,304 bytes (160 of them GPU arrays),
+so the default budget retains about 2,540 detectors and rebuilds the rest every block.
+
+Results in `$RES/review_plan_reuse_20261204` (`O` below). Every run used GPU 1. Base
+runs used the auto-plan worktree `/home/penzias/scanvolver_auto_pointing_plan_20261203`
+(`379a688`) and reuse runs Codex's worktree
+`/home/penzias/scanvolver_reuse_device_plans_20261204` (`91a7627`) as the Julia project.
+Neither worktree was written to.
+
+- `inputs/` are physical copies of `review_auto_plan_20261204/small_inputs` (the lmax64
+  / nside32 sky and beam and the auto-plan worktree's config), sha256 equal.
+- `reuse_check.jl CONFIG INPUTS ROOT COUNT HWP BUDGET STRESS` runs COUNT detectors from
+  the generator of `review_auto_plan/auto_vs_default.jl` (orientations, focal positions,
+  start times and weights unlike Codex's benchmark), one shared beam, one day each,
+  Float32, grouped, with Codex's benchmark settings (8 blocks, l_tile 8, sky batch 2,
+  chunk 262144, coverage 32, workspace 512 MiB, budget 8 GiB). HWP is `none` or `ideal`.
+  BUDGET `base` runs `379a688` without the keyword; otherwise it is `plan_cache_budget`
+  in bytes. STRESS `true` adds `GC.gc(true)` and `CUDA.reclaim()` after every block. A
+  two-detector warm-up runs first.
+- `run_reuse.sh` runs 17 cases, alternating base and reuse runs: 128 detectors with and
+  without ideal HWP and 2048 detectors without HWP. The reuse budgets are 8 MiB, 0 and
+  one that overflows midway (200,000 bytes for 128 detectors, 3 MiB for 2048, with
+  STRESS). It waits until no GPU process and no Julia process (the idle IJulia kernel
+  aside) has been seen for 10 min before the first run and 2 min before the others. It
+  samples them every 5 s and repeats a run that overlapped. None did.
+- `reuse_compare.py OUT_JSON CASE_DIR` compares every run of a case with `base1`. It
+  checks the statistics datasets bitwise and as max|x - x_ref| / max|x_ref|, and the
+  map as max|m - m_ref| / max|m_ref| per Stokes (max over skies). It checks the cache
+  counters against the retained count r: requests 9N, hits 8r, builds r + 9(N - r),
+  transient builds 9(N - r).
+
+```bash
+O=$RES/review_plan_reuse_20261204
+mkdir -p $O/scripts $O/inputs && cp $D/review_plan_reuse/* $O/scripts/
+cp $RES/review_auto_plan_20261204/small_inputs/* $O/inputs/
+cd $O && setsid nohup bash scripts/run_reuse.sh > logs_run_reuse.log 2>&1 < /dev/null &
+for c in c128_none c128_ideal c2048_none; do $P -I scripts/reuse_compare.py compare_$c.json $c; done
+```
+
+Results:
+- Maps, max|m - m_ref| / max|m_ref| over Stokes and skies:
+
+| pair | 128, no HWP | 128, ideal HWP | 2048, no HWP |
+|---|---|---|---|
+| base against base (same code) | 1.3-3.7e-7 | - | 1.1-2.0e-7 |
+| base against reuse | 1.3-4.2e-7 | 1.4-1.9e-7 | 1.1-2.1e-7 |
+| reuse against reuse (with budget 0 and overflow) | 1.3-3.4e-7 | 1.1-1.9e-7 | 1.0-2.4e-7 |
+
+  No pair is bit-identical (the known nondeterministic order of addition). Hits and
+  weight sums are bitwise equal in all 17 runs. The Float64 statistics differ by at
+  most 1.6e-15. All masks are equal (12,288 pixels).
+- The cache counters match r in all 8 reuse runs. A plan is accounted at 3,304 bytes,
+  as in Codex's runs. The overflowing budgets retained 60 and 952 plans.
+- Time (wall seconds of the run after warm-up):
+
+| case | base | reuse, 8 MiB | reuse, budget 0 |
+|---|---|---|---|
+| 2048, no HWP | 81.96 / 81.85 / 81.70 | 70.38 / 70.01 / 70.04 | 72.01 |
+| 128, no HWP | 5.54 / 5.48 | 4.83 / 4.90 | 4.98 |
+| 128, ideal HWP | 19.85 | 19.38 | - |
+
+  Most of the 2048-detector gain comes from the lighter environment check (budget 0
+  already gives 72.0 s); retaining the plans gives the last 2 s.
+
+### `review_ringd_f64/`: review of the Float64 ringD recurrence with Float32 storage, commit `b7c7091` (2026-12-08)
+
+The integration branch `multidetector-gpu-20261204` at `b7c7091` (base `78a5fd7`)
+evaluates the GPU ringD angle, cosine, seed and recurrence in Float64 for both
+precisions and converts only when it stores into the `ComplexF32` or `ComplexF64`
+buffer. No code errors. New P3, on the explanation only: Codex's note and
+`docs/ringd_precision.md` attribute the polar error to rounding the cosine to Float32.
+At θ = 0 and π the cosine is exact in Float32, yet the old Float32 recurrence was
+3.1e-3 off at l = 1024. Float64 is 4.5e-12 off there, a ratio close to that of the two
+machine epsilons. The Float32 recurrence arithmetic itself contributes as much as the
+cosine, and the fix covers both.
+
+Results in `$RES/review_ringd_f64_20261208` (`O` below). `src_old` and `src_new` are
+clones of `/home/penzias/scanvolver_publish_20261204` at `78a5fd7` and `b7c7091`, with
+one Manifest (CUDA.jl 6.5.1). Every GPU run used GPU 1.
+
+- `ringd_probe.jl LABEL OUTDIR`, run with `--project=src_old` and `--project=src_new`:
+  nside 512, lmax 1024, Mmax 60 (κ 16 + bnmax 44), 24 angles (θ = 0, π and 22 ring
+  colatitudes from `ring_geometry`, both caps, the cap edges and the equator). Per
+  angle and precision: CRC32c of the whole buffer; the Float32 bits against
+  `Float32.(Float64)` over the whole buffer; max |d32 - d64| and where; values at
+  sampled (l, m, M); fill + kernel time (CUDA events, median of 3).
+- `explicit_reference.jl OUTDIR` (CPU, `-t 16`) evaluates Wigner's explicit sum in
+  BigFloat (3328 bits) at the sampled points, about 2,500 per angle. It shares nothing
+  with the recurrence, the seeds or the scaling. It finds the storage convention (row m,
+  column M) and compares old and new, both precisions.
+- `run_review.sh` runs the two probes, `Pkg.test()` of `b7c7091`, `b7c7091`'s
+  `test/test_ringd_precision.jl` against `78a5fd7` (negative control) and the
+  reference. It waits until no GPU process and no Julia process (IJulia aside) has
+  been seen for 60 s and logs any other process every 5 s.
+- `recompute_maps.py BASE OUT_JSON` recomputes Codex's five-ring comparison (rings 1,
+  256, 1024, 1792, 2047; 21 skies; IQU) from Codex's saved maps, opened read-only.
+- `map_rerun.jl NAME OUTROOT INPUTS WARM_INPUTS` reruns Codex's Float32 five-ring case
+  on `b7c7091` with the configuration, plan options and warm-up of Codex's
+  `map_case.jl`, on physical copies of the inputs. `run_maps.sh` instantiates
+  `b7c7091`'s validation environment and runs it twice (`rerun_a`, `rerun_b`).
+  `compare_reruns.py CODEX_BASE MY_MAPS OUT_JSON` compares the reruns with each other
+  and with Codex's runs.
+
+```bash
+O=$RES/review_ringd_f64_20261208
+B=/mnt/data_sda/ssd_8TB/program/private/nagano/scanvolver/ringd_mixed_precision_20261206
+mkdir -p $O/scripts $O/out $O/logs && cp $D/review_ringd_f64/* $O/scripts/ && cd $O
+for v in old:78a5fd7 new:b7c7091; do
+  git clone -q /home/penzias/scanvolver_publish_20261204 src_${v%%:*}
+  git -C src_${v%%:*} checkout -q ${v##*:}
+done
+julia --project=src_new -e 'using Pkg; Pkg.instantiate()'
+cp src_new/Manifest.toml src_old/ && julia --project=src_old -e 'using Pkg; Pkg.instantiate()'
+setsid nohup bash scripts/run_review.sh > logs_run.log 2>&1 < /dev/null &
+$P -I scripts/recompute_maps.py $B out/map_recompute.json
+mkdir -p map_inputs map_warm_inputs && cp -L $B/inputs/* map_inputs/
+cp -L /home/penzias/scanvolver_gpu_geometry_results_20261201/harmonics_only/{sky,beam}_alm.h5 map_warm_inputs/
+setsid nohup bash scripts/run_maps.sh > logs_maps.log 2>&1 < /dev/null &
+$P -I scripts/compare_reruns.py $B $O/maps out/rerun_compare.json
+```
+
+Results:
+- Float64: the whole-buffer CRC32c of old and new are equal at all 24 angles.
+- New Float32 equals `Float32.(Float64)` bit for bit over the whole buffer
+  (2049 x 121 x 1025 entries) at all 24 angles. Imaginary parts are all zero.
+- Whole buffer, max |d32 - d64|: old 8.36e-3 (rings 1 and 2047, l = 1024), falling to
+  1.2e-6 at the equator; new 2.98e-8 (4.5e-12 at θ = 0 and π, where d64 itself is off).
+- Against the explicit sum: old Float32 7.24e-3 (ring 2047, l = 1024), new Float32
+  2.98e-8, Float64 1.41e-11 (old and new bitwise equal).
+- ringD fill + kernel per ring: Float32 21.0 ms to 28.4 ms, Float64 31 ms in both.
+- `Pkg.test()` passed: 5,586 assertions by summing the top-level summaries (5,541 on
+  2026-12-04 plus the 45 new ones). Negative control: 31 pass, 14 fail, as in Codex's run.
+- Maps, rms(a - b) / rms(Float64) per ring, sky and Stokes (315 rows): Codex's numbers
+  are reproduced (worst against Float64: old Float32 1.098e-3, diagnostic `62cdcf7`
+  6.008e-5, integrated 6.389e-5; integrated against diagnostic 1.964e-5). The two
+  reruns differ by up to 8.8e-6 (median 6.5e-7) and from Codex's integrated run by
+  1.5-1.6e-5. So integrated against diagnostic, whose sources compute the same ringD,
+  is run-to-run variation. Against Float64 the reruns give 6.3-6.6e-5 at the same row
+  as Codex's runs (ring 2047, sky 10, U), a reproducible Float32 error outside ringD.
+- Hits and weight sums equal in all runs; the input copies' sha256 were unchanged
+  after the reruns. No GPU run overlapped another process.
