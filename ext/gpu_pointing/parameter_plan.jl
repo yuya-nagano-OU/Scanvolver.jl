@@ -85,7 +85,8 @@ function plan_case(cfg,input_dir;device::Int=0,devices=nothing,device_budget_byt
         (;cp,mp,nsky,T,use_hwp,moment_buffers,group_moment_buffers,mode_limit)=problem
         if saved===nothing
             chosen=choose_execution_parameters(cp,mp,nsky;budget_bytes=budget,
-                nsamples=[obs.n_samples for obs in problem.observations],group_count=length(problem.groups),mode_limit,
+                nsamples=[obs.n_samples for obs in problem.observations],
+                group_count=length(problem.groups)*(detector_pair_mode(cfg)===:none ? 1 : 2),mode_limit,
                 precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,
                 l_tile,max_l_tile,sky_batch_size,max_sky_batch_size,chunk_capacity,max_chunk_capacity,
                 band_rings,max_band_rings,coverage_block,workspace_limit,max_workspace_limit,max_pixels,selection,plan_cache_budget)
@@ -121,6 +122,7 @@ function plan_case(cfg,input_dir;device::Int=0,devices=nothing,device_budget_byt
             "precision"=>string(T),"moment_buffers"=>moment_buffers,"group_moment_buffers"=>group_moment_buffers,
             "group_moment_precision"=>group_moment_buffers>0 ? "Float64" : "none","groups"=>problem.groups,
             "planned_blocks"=>length(work.blocks),"planning_search"=>search,
+            "detector_pair"=>String(detector_pair_mode(cfg)),
             "library_reserve_bytes"=>512<<20,"timing_measurements_used"=>false)
         resume_dir=saved===nothing ? nothing : isdir(resume_from) ? resume_from : dirname(resume_from)
         disk_space=planned_disk_space(disk_layout(cfg,nsky,length(work.blocks),problem.observations,coverage),

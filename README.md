@@ -81,6 +81,9 @@ to an HDF5 file ring by ring.
 
 ## Documentation
 
+- [Matched Q/U detector pairs](docs/detector_pairs_gpu.md): one Q+ beam and
+  one trajectory per pair, shared scan-buffer or GPU on-the-fly execution.
+
 - [GPU ringD precision](docs/ringd_precision.md): Float64 recurrence with
   Float32 storage, polar accuracy regression and measured map differences.
 - [Rotating HWP convolution](docs/hwp_convolution.md): Mueller mixing, 0f/2f/4f focal-plane Mueller tables in the form of Patanchon et al., the `2ψ+4η` convention, phase-bearing scans, and V=0 scope.

@@ -1,8 +1,8 @@
 module StreamingBeamBank
 using HDF5,Scanvolver
 using ..StreamingSkyBank: file_stamp,assert_unchanged
-using ..PointingHWPConfig: prepare_detector_beam
-export H5BeamBank,PreparedBeamCache,get_beam!,cache_summary
+using ..PointingHWPConfig: prepare_detector_beam,detector_pair_mode
+export H5BeamBank,PreparedBeamCache,get_beam!,get_pair_beams!,cache_summary
 struct H5BeamBank
     path::String
     nalm::Int
@@ -25,6 +25,7 @@ mutable struct PreparedBeamCache
     cp::ConvolutionParams
     cfg::AbstractDict
     precision::DataType
+    pair_mode::Symbol
     budget::Int
     values::Dict{Int,Any}
     order::Vector{Int}
@@ -38,9 +39,24 @@ mutable struct PreparedBeamCache
 end
 function PreparedBeamCache(bank,cp,cfg;precision=Float64,budget=256<<20)
     budget>=0 || throw(ArgumentError("beam cache budget must be nonnegative"))
-    PreparedBeamCache(bank,cp,cfg,precision,Int(budget),Dict{Int,Any}(),Int[],Dict{Int,Int}(),0,0,0,0,0,0)
+    PreparedBeamCache(bank,cp,cfg,precision,detector_pair_mode(cfg),Int(budget),Dict{Int,Any}(),Int[],Dict{Int,Int}(),0,0,0,0,0,0)
 end
-function get_beam!(cache::PreparedBeamCache,index::Integer)
+function prepare_pair_channels(cache,raw)
+    # Sum/difference the physical analyzers before HWP mixing, in the input
+    # precision. This keeps common intensity out of the polarization
+    # operator without subtracting two rounded, intensity-dominated signals.
+    intensity=2 .* raw
+    intensity[2:3,:].=0
+    polarization=2 .* first(detector_pair_beams(raw;detector_pair=cache.pair_mode))
+    polarization[1,:].=0
+    both=prepare_detector_beam(ConvolutionParams(cache.cp;numofbeam=2),
+                              [intensity,polarization],cache.cfg;precision=cache.precision)
+    split=beam_batches(both,1)
+    # Splitting one preparation retains the union of HWP modes in both
+    # channels. Each application has one beam, preserving the memory model.
+    (intensity=split[1].blm,polarization=split[2].blm)
+end
+function _get_beam_value!(cache::PreparedBeamCache,index::Integer)
     bank=cache.bank
     1<=index<=bank.nbeam || throw(BoundsError(1:bank.nbeam,index))
     assert_unchanged(bank)
@@ -53,7 +69,9 @@ function get_beam!(cache::PreparedBeamCache,index::Integer)
     assert_unchanged(bank)
     all(isfinite,raw) || throw(ArgumentError("beam coefficients must be finite"))
     cache.reads+=1;cache.max_input_bytes=max(cache.max_input_bytes,sizeof(raw))
-    value=prepare_detector_beam(cache.cp,permutedims(raw,(2,1)),cache.cfg;precision=cache.precision)
+    packed=permutedims(raw,(2,1))
+    value=cache.pair_mode===:none ? prepare_detector_beam(cache.cp,packed,cache.cfg;precision=cache.precision) :
+                                  prepare_pair_channels(cache,packed)
     bytes=Base.summarysize(value)
     cache.peak_live_bytes=max(cache.peak_live_bytes,cache.bytes+bytes)
     while !isempty(cache.order) && cache.bytes+bytes>cache.budget
@@ -66,7 +84,16 @@ function get_beam!(cache::PreparedBeamCache,index::Integer)
     end
     value
 end
+function get_beam!(cache::PreparedBeamCache,index::Integer)
+    value=_get_beam_value!(cache,index)
+    cache.pair_mode===:none ? value : value.intensity
+end
+function get_pair_beams!(cache::PreparedBeamCache,index::Integer)
+    cache.pair_mode===:none && throw(ArgumentError("detector pair mode is disabled"))
+    _get_beam_value!(cache,index)
+end
 cache_summary(c)=Dict("budget_bytes"=>c.budget,"peak_cached_object_bytes"=>c.peak_bytes,
     "peak_live_prepared_object_bytes"=>c.peak_live_bytes,"max_input_array_bytes"=>c.max_input_bytes,
-    "hyperslab_reads"=>c.reads,"cache_hits"=>c.hits,"bank_beams"=>c.bank.nbeam)
+    "hyperslab_reads"=>c.reads,"cache_hits"=>c.hits,"bank_beams"=>c.bank.nbeam,
+    "detector_pair"=>String(c.pair_mode))
 end
