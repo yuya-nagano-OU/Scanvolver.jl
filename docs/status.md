@@ -25,7 +25,7 @@ local branches; `docs/` does not rewrite them.
 | Output disk-space preflight | [disk_space_preflight_codex_review_20261204.md](disk_space_preflight_codex_review_20261204.md) | `f484d95`..`2e1e43c` | Review complete (851 checks) |
 | GPU validation tests restored | `validation/gpu_pointing_geometry/README.md` | `2b25f5b`..`78a5fd7` | Re-reviewed: findings resolved, no new finding |
 | ringD Float64 recurrence, Float32 storage | [ringd_precision.md](ringd_precision.md) | `8a4e8b8` (seed), `b7c7091` | Reviewed 2026-12-08: no code error; the single P3 (explanation) is corrected in that page |
-| Matched Q/U detector pairs | [detector_pairs_gpu.md](detector_pairs_gpu.md), [hdf5_output.md](hdf5_output.md#matched-q-or-u-pairs-from-one-beam) | `d47e6c0`..`a215b37` | Reviewed and re-reviewed 2026-12-10: one P2 and two P3 resolved, no open finding |
+| Matched Q/U detector pairs | [detector_pairs.md](src/man/detector_pairs.md), [hdf5_output.md](src/man/hdf5_output.md#matched-q-or-u-pairs-from-one-beam) | `d47e6c0`..`a215b37` | Reviewed and re-reviewed 2026-12-10: one P2 and two P3 resolved, no open finding |
 
 Reviews were performed by a second agent (Claude or Codex) on Penzias with the
 pinned environment below. They are engineering reviews, not scientific
