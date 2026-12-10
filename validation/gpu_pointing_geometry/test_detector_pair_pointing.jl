@@ -32,15 +32,38 @@ end
 
 function reference_map(cfg,rawskies,mode,T,path)
     g=_EXT.GPUOnTheFly
-    obs=g.observation(cfg,only(cfg["detector"]))
-    pointings,eta=get_pointings(obs;detector_idx=1,output_coordinate_system=Ecliptic)
+    # Integer trajectory weights are represented by repeated CPU samples.
+    # Applying the two explicit beams to this concatenation is the joint
+    # four-analyzer reference for two trajectories, independently of the
+    # on-the-fly pair/group sufficient-statistic combination.
+    points,etas=Matrix{Float64}[],Vector{Float64}[]
+    for det in cfg["detector"]
+        w=Float64(det["weight"])
+        isinteger(w) && w>0 || error("reference requires positive integer weights")
+        obs=g.observation(cfg,det)
+        pointing,angle=get_pointings(obs;detector_idx=1,output_coordinate_system=Ecliptic)
+        for _ in 1:Int(w)
+            push!(points,pointing);push!(etas,angle===nothing ? Float64[] : angle)
+        end
+    end
+    pointings=hcat(points...);eta=vcat(etas...)
     use_hwp=cfg["scan"]["hwp"]!="none"
     cp=ConvolutionParams(nside_output=2,lmax=6,lstop=6,bnmax=6,κ=2,numofsky=3,numofbeam=2,
         HWP=use_hwp,HWP_rpm=use_hwp ? cfg["hwp"]["angular_speed_radpsec"]*60/(2pi) : nothing)
     buffer=use_hwp ? build_ring_scan_buffer(cp,pointings[2,:],pointings[1,:],pointings[3,:];hwp_angle=eta) :
                      build_ring_scan_buffer(cp,pointings[2,:],pointings[1,:],pointings[3,:])
     beams=mode===:qpair ? [_LBS.Qp,_LBS.Qm] : [_LBS.Up,_LBS.Um]
-    prepared=_EXT.PointingHWPConfig.prepare_detector_beam(cp,beams,cfg;precision=T)
+    # Independent of the production cfg parser: construct HWP tables here
+    # and call the core preparation API directly.
+    matrix(rows)=Float64[rows[r][c] for r in 1:4,c in 1:4]
+    harmonic(key)=(amplitude=matrix(cfg["hwp"][key]["amplitude"]),
+                   phase=matrix(cfg["hwp"][key]["phase"]))
+    kind=cfg["scan"]["hwp"]
+    response=kind=="mueller" ? (;mueller=matrix(cfg["hwp"]["mueller"])) :
+        kind=="fourier" ? (;mueller_0f=matrix(cfg["hwp"]["mueller_0f"]),
+                           mueller_2f=harmonic("mueller_2f"),mueller_4f=harmonic("mueller_4f")) : (;)
+    prepared=use_hwp ? prepare_hwp_blm(cp,beams;precision=T,lowell_hwp=:full_sum,response...) :
+                      prepare_blm(cp,beams;precision=T)
     alm=prepare_alm(cp,rawskies;precision=T)
     labels,offsets=mode===:qpair ? (("Qp","Qm"),(0.,pi/2)) : (("Up","Um"),(pi/4,3pi/4))
     convolve_detector_groups_to_hdf5(cp,buffer,alm,prepared;output_path=path,
@@ -81,6 +104,12 @@ metrics=Dict{String,Any}()
         @test sum(actual.hits)==12096
         @test sum(actual.weight_sum)==2*12096
         @test maximum(abs,actual.h2)==0
+        if kind in ("none","ideal")
+            # Without HWP both I/P use the one constant kernel. Ideal HWP
+            # uses constant only for I and cos4/sin4 only for P.
+            factor=kind=="none" ? 2 : 1
+            @test summary["counts"]["beam_applications"]==factor*summary["counts"]["operator_builds"]
+        end
         @test isfinite.(actual.map)==isfinite.(reference)
         valid=isfinite.(reference);@test any(valid)
         scale=max(maximum(abs,reference[valid]),1)
@@ -112,12 +141,26 @@ end
     @test isfinite.(x.map)==isfinite.(y.map)
     v=isfinite.(x.map);@test any(v)
     @test maximum(abs,x.map[v]-y.map[v])<3e-5
+    weighted=deepcopy(cfg);weighted["detector"][2]["weight"]=2.0
+    reference=reference_map(weighted,rawskies,:upair,Float32,joinpath(output,"four_analyzer_reference.h5"))
+    joint=convolve_pointing_to_hdf5(weighted,inputs,joinpath(output,"four_analyzer_joint");settings...)
+    combined=read_pointing_hdf5(joinpath(output,"four_analyzer_joint/maps.h5"))
+    @test joint["complete"] && isfinite.(combined.map)==isfinite.(reference)
+    valid=isfinite.(reference)
+    @test maximum(abs,combined.map[valid]-reference[valid])<3e-5
     plan=plan_pointing_convolution(cfg,inputs;band_rings=4,coverage_block=16,chunk_capacity=4096,
         l_tile=4,sky_batch_size=3,device_budget_bytes=2<<30)
     @test plan.metadata["detector_pair"]=="upair"
     dir=joinpath(output,"resumed")
     first=convolve_pointing_to_hdf5(cfg,inputs,dir;plan.options...,band_limit=1,reclaim_per_band=false)
     @test !first["complete"]
+    snapshot=read(joinpath(dir,"maps.h5"))
+    for mode in ("qpair","none")
+        wrong=deepcopy(cfg);wrong["convolution"]["detector_pair"]=mode
+        @test_throws ArgumentError convolve_pointing_to_hdf5(wrong,inputs,dir;
+            plan.options...,resume=true,reclaim_per_band=false)
+        @test read(joinpath(dir,"maps.h5"))==snapshot
+    end
     last=convolve_pointing_to_hdf5(cfg,inputs,dir;plan.options...,resume=true,reclaim_per_band=false)
     @test last["complete"] && last["resumed_blocks"]==1
     z=read_pointing_hdf5(joinpath(dir,"maps.h5"))

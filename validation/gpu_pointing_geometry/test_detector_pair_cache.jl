@@ -29,3 +29,29 @@ root=abspath(only(ARGS));inputs=joinpath(root,"inputs")
         @test_throws ArgumentError E.StreamingBeamBank.PreparedBeamCache(bank,cp,cfg;precision=T)
     end
 end
+
+@testset "uncached pairs and exact-zero channel masks" begin
+    for T in (Float32,Float64),kind in ("none","ideal","mueller","fourier"),mode in ("qpair","upair")
+        cfg=h5open(joinpath(root,"$(kind)_qpair_Float64/maps.h5")) do f
+            TOML.parse(read(HDF5.attributes(f)["provenance_toml"]))["config"]
+        end
+        cfg["convolution"]["detector_pair"]=mode
+        cp=ConvolutionParams(nside_output=2,lmax=6,lstop=6,bnmax=6,HWP=kind!="none",
+            HWP_rpm=kind=="none" ? nothing : .47*60/(2pi))
+        bank=E.StreamingBeamBank.H5BeamBank(joinpath(inputs,"beam_alm.h5"),6)
+        cache=E.StreamingBeamBank.PreparedBeamCache(bank,cp,cfg;precision=T,budget=0)
+        a=E.StreamingBeamBank.get_pair_beams!(cache,1)
+        b=E.StreamingBeamBank.get_pair_beams!(cache,1)
+        @test cache.reads==2 && isempty(cache.values)
+        @test a.intensity_active==b.intensity_active && a.polarization_active==b.polarization_active
+        modes=kind=="none" ? [:constant] : a.intensity.modes
+        @test length(modes)==length(a.intensity_active)==length(a.polarization_active)
+        if kind=="ideal"
+            @test modes==[:constant,:cos4,:sin4]
+            @test a.intensity_active==[true,false,false]
+            @test a.polarization_active==[false,true,true]
+        elseif kind=="none"
+            @test a.intensity_active==a.polarization_active==[true]
+        end
+    end
+end
