@@ -118,6 +118,12 @@ function add_detector_operator!(sum,effective,first_term,weight)
     @cuda threads=256 blocks=min(cld(length(effective),256),65535) operator_add_kernel!(sum,effective,first_term,weight)
     nothing
 end
+function add_pair_channel!(sum,effective,first_term,weight,channel,phase)
+    terms=first_term:first_term+size(effective,1)-1
+    factor=eltype(sum)(weight*phase)
+    @views sum[terms,:,:,channel] .+= factor .* effective[:,:,:,channel]
+    nothing
+end
 function operator_copy_kernel!(out,sum,first_term,first_pixel)
     i=(Int(blockIdx().x)-1)*Int(blockDim().x)+Int(threadIdx().x)
     stride=Int(gridDim().x)*Int(blockDim().x);nt=size(out,1);np=size(out,3)
@@ -202,6 +208,8 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     band_limit>=0 || throw(ArgumentError("band_limit must be nonnegative"))
     previous=CUDA.device();CUDA.device!(device)
     (;h,c,dets,ndet,T,use_hwp,weights,bank,sky_cache,observations,beam_bank,nsky,batch_size,physical_cp,beam_indices,groups,mode_limit,group_moment_buffers,moment_buffers,beam_cache,cp,mp)=prepare_case_problem(cfg,input_dir;sky_batch_size,group_beams,detector_order,beam_cache_budget,sky_cache_budget)
+    pair_mode=detector_pair_mode(cfg)
+    pair_phase=pair_mode===:upair ? (use_hwp ? -im : im) : 1
     available_budget=floor(Int,0.8*SV._available_device_bytes())
     device_budget_bytes=device_budget_bytes>0 ? min(device_budget_bytes,available_budget) : available_budget
     if resume
@@ -267,6 +275,12 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     HDF5.attributes(file)["sky_batch_size"]=batch_size
     HDF5.attributes(file)["detector_weights"]=weights
     HDF5.attributes(file)["detectors"]=join([d["name"] for d in dets],",")
+    if pair_mode!==:none
+        HDF5.attributes(file)["detector_pair"]=String(pair_mode)
+        HDF5.attributes(file)["analyzers_per_trajectory"]=2
+        HDF5.attributes(file)["detector_diagnostics_scope"]="supplied base trajectories; hits and psi sums before pairing"
+        HDF5.attributes(file)["pair_operator_convention"]="equal weights; spin0=sum, spin2=phase*difference; common HWP after analyzer rotation"
+    end
     HDF5.attributes(file)["coordinate_system"]=cfg["scan"]["output_coordinates"]
     HDF5.attributes(file)["scan_mode"]=cfg["scan"]["mode"]
     HDF5.attributes(file)["interpolation_anchors"]="analytic anchor pairs evaluated on GPU; no CPU anchor upload"
@@ -339,10 +353,20 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                 # Only identical beam indices share raw sums. Different beams
                 # are applied separately, then their operators enter E_sum.
                 for group in groups
-                    input_elapsed=@elapsed blm=get_beam!(beam_cache,beam_indices[first(group)])
+                    input_elapsed=@elapsed begin
+                        if pair_mode===:none
+                            blm=get_beam!(beam_cache,beam_indices[first(group)])
+                            pair_polarization=nothing
+                        else
+                            channels=get_pair_beams!(beam_cache,beam_indices[first(group)])
+                            blm=channels.intensity;pair_polarization=channels.polarization
+                        end
+                    end
                     timing["beam_input"]+=input_elapsed
                     modes=use_hwp ? blm.modes : [:constant]
                     components=use_hwp ? blm.components : [blm]
+                    polarization_components=pair_mode===:none ? nothing :
+                        (use_hwp ? pair_polarization.components : [pair_polarization])
                     first(modes)==:constant || error("first HWP mode must preserve detector hit statistics")
                     batch_state=RawMomentBatch(mp,pixels;modes,demodulate_hwp=use_hwp)
                     group_sums=CuArray[]
@@ -386,7 +410,14 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                                 counts["hit_checks"]+=1
                                 ds.hits[pixels,d]=hits;ds.det_psi2[pixels,d]=Array(state.psi2);ds.det_psi4[pixels,d]=Array(state.psi4)
                                 Array(state.sums[1,1,mp.kappa+1,mp.nmax+1,:])==Complex{T}.(hits) || error("constant raw moment differs from integer hit counts")
-                                w_sum .+=weights[d].*state.hits;h2_sum .+=weights[d].*state.psi2;h4_sum .+=weights[d].*state.psi4
+                                if pair_mode===:none
+                                    w_sum .+=weights[d].*state.hits;h2_sum .+=weights[d].*state.psi2;h4_sum .+=weights[d].*state.psi4
+                                else
+                                    # Equal orthogonal analyzers have zero h2. Their
+                                    # h4 phases agree: +1 for Q, -1 for U, with/without HWP.
+                                    w_sum .+=(2weights[d]).*state.hits
+                                    h4_sum .+=((pair_mode===:qpair ? 2 : -2)*weights[d]).*state.psi4
+                                end
                                 if !isempty(group_sums)
                                     elapsed=@elapsed begin
                                         add_group_moments!(group_sums,batch_state.states,weights[d])
@@ -407,7 +438,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                         end
                         weight=isempty(group_sums) ? weights[only(group)] : 1.0
                         elapsed=@elapsed begin
-                            for (raw,beam_component) in zip(sums,components)
+                            for (mode_index,(raw,beam_component)) in enumerate(zip(sums,components))
                                 for lf in cp.lstart:l_tile:cp.lstop
                                     ll=min(lf+l_tile-1,cp.lstop)
                                     kernel=build_effective_kernel_gpu(context.table,raw,lf,ll)
@@ -415,7 +446,15 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                                     try
                                         effective=apply_beams_gemm_gpu(context.table,kernel,beam_component,lf,ll)
                                         terms=((lf-cp.lstart)*terms_per_l+1):((ll-cp.lstart+1)*terms_per_l)
-                                        add_detector_operator!(e_sum,effective,first(terms),weight)
+                                        if pair_mode===:none
+                                            add_detector_operator!(e_sum,effective,first(terms),weight)
+                                        else
+                                            add_pair_channel!(e_sum,effective,first(terms),weight,1,1)
+                                            CUDA.unsafe_free!(effective);effective=nothing
+                                            effective=apply_beams_gemm_gpu(context.table,kernel,
+                                                polarization_components[mode_index],lf,ll)
+                                            add_pair_channel!(e_sum,effective,first(terms),weight,2,pair_phase)
+                                        end
                                     finally
                                         effective===nothing || CUDA.unsafe_free!(effective);CUDA.unsafe_free!(kernel)
                                     end
@@ -520,6 +559,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                      "selection"=>String(selection),"num_skies"=>nsky,"sky_batch_size"=>batch_size,"chunk_capacity"=>chunk_capacity,"l_tile"=>l_tile,
                      "detector_order"=>detector_order,"group_beams"=>group_beams,"detector_groups"=>groups,"moment_buffers"=>moment_buffers,"group_moment_buffers"=>group_moment_buffers,"group_moment_precision"=>group_moment_buffers>0 ? "Float64" : "none","valid_pixels"=>valid_pixels,"bands"=>band_records,
                      "hwp_enabled"=>use_hwp,"hwp_response"=>cfg["scan"]["hwp"],
+                     "detector_pair"=>String(pair_mode),"analyzers_per_trajectory"=>pair_mode===:none ? 1 : 2,
                      "precision"=>string(T),"statistics_precision"=>"Float64","beta_max"=>Float64(mp.beta_max),
                      "sky_bank"=>sky_cache_summary(sky_cache),"beam_bank"=>cache_summary(beam_cache),"plan_cache"=>plan_cache_summary(plan_cache),"run_fingerprint"=>fingerprint,"resumed_blocks"=>resumed_blocks,
                      "device"=>device,"partition_rank"=>rank,"partition_count"=>parts,
