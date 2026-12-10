@@ -4671,3 +4671,4 @@ end
 include("test_hwp_patanchon.jl")
 include("test_pointing_hdf5.jl")
 include("test_detector_pairs.jl")
+include("test_detector_pair_physics.jl")
