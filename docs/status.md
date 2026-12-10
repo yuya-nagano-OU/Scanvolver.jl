@@ -26,6 +26,8 @@ local branches; `docs/` does not rewrite them.
 | GPU validation tests restored | `validation/gpu_pointing_geometry/README.md` | `2b25f5b`..`78a5fd7` | Re-reviewed: findings resolved, no new finding |
 | ringD Float64 recurrence, Float32 storage | [ringd_precision.md](ringd_precision.md) | `8a4e8b8` (seed), `b7c7091` | Reviewed 2026-12-08: no code error; the single P3 (explanation) is corrected in that page |
 | Matched Q/U detector pairs | [detector_pairs.md](src/man/detector_pairs.md), [hdf5_output.md](src/man/hdf5_output.md#matched-q-or-u-pairs-from-one-beam) | `d47e6c0`..`a215b37` | Reviewed and re-reviewed 2026-12-10: one P2 and two P3 resolved, no open finding |
+| Pair two-GPU merge/resume test, practical-size cost | [detector_pair_parallel_performance_20261210.md](detector_pair_parallel_performance_20261210.md) | this branch (validation and documentation only) | Not reviewed |
+| Pair full-sky BB, Float32 versus Float64 | [science_pair_bb_20261210.md](science_pair_bb_20261210.md) | this branch (documentation and scripts only) | Not reviewed |
 
 Reviews were performed by a second agent (Claude or Codex) on Penzias with the
 pinned environment below. They are engineering reviews, not scientific
@@ -50,11 +52,16 @@ bounds in `Project.toml` are unchanged.
   Float64 whenever foregrounds are included was **withdrawn**, because the
   configuration did not separate intensity-to-polarization leakage, HWP
   effects or pair cancellation.
-- **Matched-pair full-sky BB / delta-r.** Small matched-pair checks
-  (nside8/lmax16, partial sky) confirmed the physical pair configuration and
-  the intensity-to-polarization cancellation; they are not a delta-r
-  measurement. A full-sky matched-pair evaluation has not been recorded in
-  this repository yet.
+- **Matched-pair full-sky BB / delta-r** (nside128, lmax256, one year at
+  5 Hz, synthetic beam, no noise; [record](science_pair_bb_20261210.md),
+  not reviewed). With matched pairs and an ideal HWP, Float32 minus Float64
+  stays below delta r = 1e-8 for CMB-dominated skies. For 402 GHz
+  foreground-dominated maps it is 2-3e-8 (error auto) and -2.4e-7 (signed,
+  known-foreground subtraction). Single-detector mode and runs without a HWP
+  are worse. Float32 is adopted conditionally for pair + HWP CMB-dominated
+  use; Float64 is recommended for foreground-dominated maps at the 1e-8
+  level and for single-detector mode. The Float32 error contains a coherent
+  gain of about 1e-7 whose source has not been identified.
 - **Not evaluated:** measured instrument beams (the stored beams are synthetic
   elliptical Gaussians truncated at m<=30), detector-specific HWP responses,
   noise, many-detector focal planes, beam mismatch within a pair, and

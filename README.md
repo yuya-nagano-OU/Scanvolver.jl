@@ -160,6 +160,12 @@ See [detector pairs](docs/src/man/detector_pairs.md) and
   checkpoints, multi-GPU merge and the validation tests.
 - [GPU ringD precision](docs/ringd_precision.md): Float64 recurrence with
   Float32 storage, polar accuracy regression and measured map differences.
+- [Matched-pair full-sky BB, Float32 versus Float64](docs/science_pair_bb_20261210.md):
+  C_l^BB and delta r for CMB and 402 GHz foreground, with HWP, single-detector
+  and two-pair controls, and the conditional precision decision.
+- [Pair two-GPU checks and practical-size cost](docs/detector_pair_parallel_performance_20261210.md):
+  merge/resume against one GPU, nside512/lmax1024 timing and memory, and
+  recommended planner settings.
 - [Rotating HWP convolution](docs/src/man/hwp_convolution.md): Mueller mixing, 0f/2f/4f focal-plane Mueller tables in the form of Patanchon et al., the `2ψ+4η` convention, phase-bearing scans, and V=0 scope.
 - [Kappa estimation](docs/src/man/kappa_estimation.md): choose a candidate Fourier band
   with `estimate_kappa(; nside, lmax, nmax)` on the CPU (default `ε=1e-5`,
