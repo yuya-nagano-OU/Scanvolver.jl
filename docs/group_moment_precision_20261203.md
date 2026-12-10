@@ -1,5 +1,7 @@
 # Float32グループ和をFloat64で積む修正
 
+> **Status (2026-12-10):** historical record, kept as written. Any pending-review wording below is superseded; see [status.md](status.md) for the review outcome.
+
 2026-12-03、Codex。ユーザー指示で、同じビームを共有する多数の検出器のグループ合算を修正した。
 **2048検出器でQ/Uの追加誤差は約5.5分の1になり、個別Float32計算と同程度の精度に戻った。**
 関連151検査と全12ケースの測定・監査が完了。Claudeもコードと測定マップを独立に確認し、P3解消・新しい指摘なしと判断した。

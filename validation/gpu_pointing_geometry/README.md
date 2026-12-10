@@ -4,8 +4,10 @@
 pointings and relative Euler angles in bounded GPU chunks, builds raw scan
 moments, applies each detector's own beam, sums weighted operators, and streams
 combined IQU maps to HDF5. No chronological or ring-sorted pointing file is an
-input. Claude reviewed the pre-P2 path; the new P2 changes await further review.
-Scientific acceptance remains separate.
+input. The path and its later fixes (P2/P3, preallocation, resume layout,
+automatic planning, DevicePlan reuse, disk preflight, ringD precision and
+matched detector pairs) have been independently reviewed; see
+[`docs/status.md`](../../docs/status.md). Scientific acceptance remains separate.
 
 ## Environment and first run
 
@@ -180,7 +182,8 @@ workspace cap and direct fallback remain active. `moment_buffers` and
 Pointing geometry remains Float64. GPU ringD angles, trigonometric functions,
 seeds and recurrences also use Float64; a Float32 run stores ringD directly in
 `ComplexF32`, without an additional Float64 ringD buffer. This avoids the
-high-l polar errors caused by rounding the ring cosine to Float32.
+high-l polar errors that both the Float32 ring cosine and the Float32
+recurrence arithmetic produced (see `../../docs/ringd_precision.md`).
 Float32 selects moment/operator/harmonic arithmetic while preserving Float64
 psi/HWP demodulation and statistics.
 Maps and raw RHS are stored as Float64/ComplexF64. Float32's scientific error

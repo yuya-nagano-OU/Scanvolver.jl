@@ -1,5 +1,7 @@
 # GPUオンザフライ経路：Goalで進める残作業
 
+> **Status (2026-12-10):** historical record, kept as written. Any pending-review wording below is superseded; see [status.md](status.md) for the review outcome.
+
 2026-12-01、ユーザー指示「もっと他にできるものがあるから、goalで全部やりたい」。
 基点 `7677d82`、新ブランチ `codex/gpu-on-the-fly-completion-20261201`。
 小規模検証を本番対応と混同せず、以下の具体的な実装・検証を完了させる。

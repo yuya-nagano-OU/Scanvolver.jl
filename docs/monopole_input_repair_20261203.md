@@ -1,5 +1,7 @@
 # 単極子応答の見かけの誤差と検証入力の修復
 
+> **Status (2026-12-10):** historical record, kept as written. Any pending-review wording below is superseded; see [status.md](status.md) for the review outcome.
+
 2026-12-03、Codex。Claudeの「T2b-HWP 低ℓ（ℓ<2）の物理検証」で報告されたP2を調べた。
 
 **今回の約5e-9の差は、検証用の入力と参照の不一致によるものだった。**

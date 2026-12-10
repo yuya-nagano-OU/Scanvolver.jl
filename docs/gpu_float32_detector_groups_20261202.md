@@ -1,5 +1,7 @@
 # 同一ビームを多数検出器で共有する場合のFloat32精度
 
+> **Status (2026-12-10):** historical record, kept as written. Any pending-review wording below is superseded; see [status.md](status.md) for the review outcome.
+
 2026-12-02。ClaudeのP2再レビューの追加P3に対する測定。
 **条件はlmax=64・nside=32の小規模全マップ。lmax=1024・nside=512の精度を検査した結果ではない。**
 
