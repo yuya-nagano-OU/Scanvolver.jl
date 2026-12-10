@@ -41,6 +41,11 @@ function PreparedBeamCache(bank,cp,cfg;precision=Float64,budget=256<<20)
     budget>=0 || throw(ArgumentError("beam cache budget must be nonnegative"))
     PreparedBeamCache(bank,cp,cfg,precision,detector_pair_mode(cfg),Int(budget),Dict{Int,Any}(),Int[],Dict{Int,Int}(),0,0,0,0,0,0)
 end
+_nonzero_components(beam::PreparedBlm) =
+    [any(blocks->any(block->any(!iszero,block),blocks),beam.slices)]
+_nonzero_components(beam::PreparedHWPBlm) =
+    [only(_nonzero_components(component)) for component in beam.components]
+
 function prepare_pair_channels(cache,raw)
     # Sum/difference the physical analyzers before HWP mixing, in the input
     # precision. This keeps common intensity out of the polarization
@@ -54,7 +59,9 @@ function prepare_pair_channels(cache,raw)
     split=beam_batches(both,1)
     # Splitting one preparation retains the union of HWP modes in both
     # channels. Each application has one beam, preserving the memory model.
-    (intensity=split[1].blm,polarization=split[2].blm)
+    (intensity=split[1].blm,polarization=split[2].blm,
+     intensity_active=_nonzero_components(split[1].blm),
+     polarization_active=_nonzero_components(split[2].blm))
 end
 function _get_beam_value!(cache::PreparedBeamCache,index::Integer)
     bank=cache.bank

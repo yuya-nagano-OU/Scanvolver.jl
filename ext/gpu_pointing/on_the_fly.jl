@@ -118,10 +118,23 @@ function add_detector_operator!(sum,effective,first_term,weight)
     @cuda threads=256 blocks=min(cld(length(effective),256),65535) operator_add_kernel!(sum,effective,first_term,weight)
     nothing
 end
+function pair_operator_add_kernel!(sum,effective,first_term,factor,channel)
+    i=(Int(blockIdx().x)-1)*Int(blockDim().x)+Int(threadIdx().x)
+    stride=Int(gridDim().x)*Int(blockDim().x)
+    nt=size(effective,1);np=size(effective,3)
+    while i<=nt*np
+        j=i-1;t=j%nt+1;p=j÷nt+1
+        sum[first_term+t-1,1,p,channel]+=factor*effective[t,1,p,channel]
+        i+=stride
+    end
+    nothing
+end
 function add_pair_channel!(sum,effective,first_term,weight,channel,phase)
-    terms=first_term:first_term+size(effective,1)-1
+    # A contiguous CuArray view retains a storage reference even after the
+    # parent is unsafe_free!'d. Index the selected channel inside the kernel.
+    count=size(effective,1)*size(effective,3)
     factor=eltype(sum)(weight*phase)
-    @views sum[terms,:,:,channel] .+= factor .* effective[:,:,:,channel]
+    @cuda threads=256 blocks=min(cld(count,256),65535) pair_operator_add_kernel!(sum,effective,first_term,factor,channel)
     nothing
 end
 function operator_copy_kernel!(out,sum,first_term,first_pixel)
@@ -304,7 +317,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                 "operators"=>0.0,"moment_grouping"=>0.0,"beam_input"=>0.0,"sky_input"=>0.0,"sky_cpu_input"=>0.0,"sky_upload"=>0.0,"sky_contraction"=>0.0,"solve"=>0.0,"ringd"=>0.0)
     counts=Dict("prepass_samples"=>0,"generated_samples"=>0,"selected_hits"=>0,"block_metadata_upload_bytes"=>0,
                 "coverage_metadata_bytes"=>0,"cached_metadata_bytes"=>0,"gemm_chunks"=>0,"direct_chunks"=>0,
-                "operator_builds"=>0,"moment_states"=>0,"moment_basis_builds"=>0,"beam_group_applications"=>0,"sky_batch_uploads"=>0,"ringd_builds"=>0,"hit_checks"=>0)
+                "operator_builds"=>0,"beam_applications"=>0,"moment_states"=>0,"moment_basis_builds"=>0,"beam_group_applications"=>0,"sky_batch_uploads"=>0,"ringd_builds"=>0,"hit_checks"=>0)
     counts["selected_hits"]=sum(read(writer.hits)[done.==1])
     footprint=Dict("max_pixel_block"=>0,"max_moment_bytes"=>0,"max_operator_sum_bytes"=>0,
                    "max_gemm_workspace_bytes"=>0,"max_geometry_bytes"=>0,"max_sky_batch_count"=>0,"max_sky_bank_bytes"=>0)
@@ -444,16 +457,24 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                                     kernel=build_effective_kernel_gpu(context.table,raw,lf,ll)
                                     counts["operator_builds"]+=1;effective=nothing
                                     try
-                                        effective=apply_beams_gemm_gpu(context.table,kernel,beam_component,lf,ll)
                                         terms=((lf-cp.lstart)*terms_per_l+1):((ll-cp.lstart+1)*terms_per_l)
                                         if pair_mode===:none
+                                            effective=apply_beams_gemm_gpu(context.table,kernel,beam_component,lf,ll)
+                                            counts["beam_applications"]+=1
                                             add_detector_operator!(e_sum,effective,first(terms),weight)
                                         else
-                                            add_pair_channel!(e_sum,effective,first(terms),weight,1,1)
-                                            CUDA.unsafe_free!(effective);effective=nothing
-                                            effective=apply_beams_gemm_gpu(context.table,kernel,
-                                                polarization_components[mode_index],lf,ll)
-                                            add_pair_channel!(e_sum,effective,first(terms),weight,2,pair_phase)
+                                            if channels.intensity_active[mode_index]
+                                                effective=apply_beams_gemm_gpu(context.table,kernel,beam_component,lf,ll)
+                                                counts["beam_applications"]+=1
+                                                add_pair_channel!(e_sum,effective,first(terms),weight,1,1)
+                                                CUDA.unsafe_free!(effective);effective=nothing
+                                            end
+                                            if channels.polarization_active[mode_index]
+                                                effective=apply_beams_gemm_gpu(context.table,kernel,
+                                                    polarization_components[mode_index],lf,ll)
+                                                counts["beam_applications"]+=1
+                                                add_pair_channel!(e_sum,effective,first(terms),weight,2,pair_phase)
+                                            end
                                         end
                                     finally
                                         effective===nothing || CUDA.unsafe_free!(effective);CUDA.unsafe_free!(kernel)

@@ -41,10 +41,18 @@ is retained; the nominal map-maker does not calibrate it away.
 One input beam hyperslab is read on a cache miss. The paired channels use
 the same coverage prepass, GPU trajectory, raw scan moments, beam-independent
 kernel, ringD and sky synthesis. The I and P beam applications still take
-work. Only one channel's effective-beam tile is resident at a time, so the
+work. Exactly zero channel/mode components are marked at beam preparation
+and skipped during application. With an ideal HWP this uses three beam
+applications per l-tile (I: constant, P: cos4/sin4), rather than six.
+`summary["counts"]["beam_applications"]` records the actual applications in
+the current invocation, separately from the shared `operator_builds` count.
+Only one channel's effective-beam tile is resident at a time, so the
 existing device-memory bound remains applicable. The planning cost proxy
-counts both beam channels. Prepared CPU beam storage may increase and stays
+conservatively counts both beam channels. Prepared CPU beam storage may increase and stays
 subject to the existing cache budget.
+
+Channel accumulation uses a dedicated CUDA kernel, without contiguous
+CuArray views that retain the effective tile's storage until host GC.
 
 The normal statistics are combined analytically: pair weight = 2wN, h2 sum
 = 0, and h4 sum = +2wΣexp(4iχ) for Q pairs or -2wΣexp(4iχ) for U pairs,
@@ -71,6 +79,11 @@ julia -t 2 --project=validation/gpu_pointing_geometry \
   validation/gpu_pointing_geometry/test_detector_pair_pointing.jl \
   /absolute/new/output-directory
 
+# Checks channel indexing and storage release with host GC disabled briefly:
+julia --project=validation/gpu_pointing_geometry \
+  validation/gpu_pointing_geometry/test_detector_pair_memory.jl \
+  /absolute/new/memory-check-directory
+
 # After that test has created its fixtures:
 julia --project=validation/gpu_pointing_geometry \
   validation/gpu_pointing_geometry/test_detector_pair_cache.jl \
@@ -81,6 +94,11 @@ This uses the independently generated LBS elliptical analyzer beams in
 `test/data/detector_pair_lbs.jl`. CPU Falcons pointings plus explicit beam
 convolution provide the reference. It checks Q and U pairs, Float32/64,
 separate I/P/full skies, all common HWP response types, one beam read,
-base-sample counts, grouped trajectories, automatic planning and saved-block
-resume. These small regressions do not constitute a full-sky BB/Δr adoption
+base-sample counts, grouped trajectories, a four-analyzer reference with
+unequal trajectory weights, automatic planning, saved-block resume, and
+rejection of a different pair mode on resume. The reference builds HWP tables
+independently of the production configuration parser. The package test
+`test/test_detector_pair_physics.jl` fixes the U sign against the ordinary
+single-detector mapmaker under uniform angular coverage, including a wrong-sign
+control. These small regressions do not constitute a full-sky BB/Δr adoption
 measurement.
