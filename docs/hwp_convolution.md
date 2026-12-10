@@ -15,6 +15,12 @@ offset is also applied by the detector-group driver.
 
 ## Example
 
+For matched detector pairs, pass `detector_pair=:qpair` or `:upair` to
+`prepare_hwp_blm` with a single Q+ input beam. This rotates the analyzers
+before Mueller mixing and reuses one scan buffer for both. The resulting
+`convolve_to_hdf5` call writes one grouped IQU map per source beam; see
+[the paired-beam example](hdf5_output.md#matched-q-or-u-pairs-from-one-beam).
+
 ```julia
 using Scanvolver
 

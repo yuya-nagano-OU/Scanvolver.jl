@@ -42,12 +42,14 @@ include("pipeline/detector_groups.jl")
 include("pipeline/pointing_source.jl")
 include("pipeline/pointing_hdf5.jl")
 include("pipeline/disk_space.jl")
+include("pipeline/detector_pairs.jl")
 
 export ConvolutionParams, Angles, show_cp
 export PreparedAlm, prepare_alm, alm_slice
 export GPUAlm, upload_alm_gpu
 export PreparedBlm, prepare_blm, blm_slice, beam_batches
 export PreparedHWPBlm, prepare_hwp_blm
+export PreparedDetectorPair, detector_pair_beams
 export ScanMomentPlan, chebyshev_nodes, automatic_beta_max, automatic_scan_plan
 export scan_moments_cpu, scan_moments_gpu
 export scan_moments_direct_gpu, scan_moments_gemm_gpu

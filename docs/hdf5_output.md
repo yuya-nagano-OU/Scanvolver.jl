@@ -7,6 +7,58 @@ into groups before the solve. Neither holds a full-sky map in memory.
 
 ## Calling
 
+### Matched Q or U pairs from one beam
+
+Supply only the Q+ beam and select `detector_pair=:qpair` or `:upair` during
+preparation. The same scan buffer serves both co-pointed analyzers:
+
+```julia
+# cp.numofbeam is the number of supplied Q+ beams, not twice that number.
+beam = prepare_blm(cp, qplus_blm; detector_pair=:qpair, precision=Float32)
+sky = prepare_alm(cp, raw_alms; precision=Float32)
+path = convolve_to_hdf5(cp, buffer, sky, beam;
+    output_path="pair_maps.h5", beam_batch_size=1)
+ring_map = read_group_ring_hdf5(path, 1)  # (sky, source_beam, I/Q/U, ring_pixel)
+
+# With HWP=true, rotate the physical analyzer before the HWP response:
+beam = prepare_hwp_blm(hwp_cp, qplus_blm;
+    detector_pair=:upair, precision=Float32)
+```
+
+`qpair` means Q+/Q- at 0/90 degrees; `upair` means U+/U- at 45/135
+degrees, relative to the supplied Q+ beam's frame. The input must be a Q+
+beam calibrated to that frame. The intensity pattern and the orientation of
+an elliptical intensity beam remain identical. Only the polarization
+response rotates. This assumes perfectly matched intensity beams and equal
+detector weights, with no detector noise; use explicit beams and the grouped
+driver for beam mismatch or other detector weights.
+
+Both modes work with T/E/B or spin beam inputs, Float32/Float64, and the
+fixed or Fourier HWP response, including `lowell_hwp=:full_sum`. The common
+HWP is applied **after** constructing the two physical analyzers. A prepared
+HWP beam alone cannot supply this operation, since it no longer retains
+the unmixed physical beam.
+
+The result is one combined IQU map per supplied Q+ beam, using the existing
+detector-grouped HDF5 schema. `beam_ids`, `beam_metadata` and
+`beam_batch_size` count source beams (pairs). The expanded analyzer IDs,
+offsets and labels are also recorded. `rings/hit_count` counts samples in
+the base trajectory; it does not count both analyzers separately.
+
+Scan geometry, scan moments, ringD, sky synthesis and beam-independent kernels
+are reused for both analyzers. Applying each analyzer's beam still takes
+work. Orthogonal analyzers cancel their ideal common intensity contribution
+in the pair polarization, but sufficient scan-angle/HWP coverage is still
+required to recover both Q and U. Non-ideal HWP leakage is not calibrated
+out by the nominal map-maker.
+
+To obtain raw paired beams for another driver, use
+`detector_pair_beams(qplus_blm; detector_pair=:upair)`. This returns two
+independent arrays per source beam in consecutive order. It does not by
+itself arrange shared trajectory execution in other drivers.
+
+### Individual explicit beams
+
 Pass a `ConvolutionParams`, a `RingScanBuffer`, and prepared skies and beams of
 the same precision:
 
