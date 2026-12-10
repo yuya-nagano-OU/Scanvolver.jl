@@ -150,8 +150,11 @@ function prepare_hwp_blm(cp::ConvolutionParams, blms::AbstractVector;
                          mueller=nothing, mueller_0f=nothing,
                          mueller_2f=nothing, mueller_4f=nothing,
                          input_basis::Symbol=:teb, precision::Type=Float64,
-                         lowell_hwp::Symbol=:shifted)
+                         lowell_hwp::Symbol=:shifted, detector_pair::Symbol=:none)
     cp.HWP || throw(ArgumentError("prepare_hwp_blm requires HWP=true"))
+    detector_pair === :none || return _prepare_detector_pair(
+        cp, blms; detector_pair, input_basis, precision, mueller,
+        mueller_0f, mueller_2f, mueller_4f, lowell_hwp)
     lowell_hwp in (:shifted, :full_sum) ||
         throw(ArgumentError("lowell_hwp must be :shifted or :full_sum"))
     if mueller_0f === nothing && mueller_2f === nothing && mueller_4f === nothing
