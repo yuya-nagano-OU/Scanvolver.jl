@@ -144,26 +144,28 @@ base-trajectory sample once, while `weight_sum`, the normal-equation
 statistics, the RHS and the IQU map include both analyzers (a unit-weight
 pair has `weight_sum` equal to twice its hits). Several trajectories in pair
 mode are map-made jointly; two trajectories give four analyzers.
-See [detector pairs](docs/detector_pairs_gpu.md) and
-[HDF5 output](docs/hdf5_output.md#matched-q-or-u-pairs-from-one-beam).
+See [detector pairs](docs/src/man/detector_pairs.md) and
+[HDF5 output](docs/src/man/hdf5_output.md#matched-q-or-u-pairs-from-one-beam).
 
 ## Documentation
 
 - [Status](docs/status.md): review outcome of each change, recorded
   environment, and what has and has not been scientifically evaluated.
-- [Matched Q/U detector pairs](docs/detector_pairs_gpu.md): one Q+ beam and
+- [Documentation sources](docs/src/index.md): the Documenter site
+  (build with `julia --project=docs docs/make.jl`; not yet deployed).
+- [Matched Q/U detector pairs](docs/src/man/detector_pairs.md): one Q+ beam and
   one trajectory per pair, shared scan-buffer or GPU on-the-fly execution.
 - [GPU on-the-fly pointing](validation/gpu_pointing_geometry/README.md):
   Falcons-driven pointing generation, multi-detector combination, planning,
   checkpoints, multi-GPU merge and the validation tests.
 - [GPU ringD precision](docs/ringd_precision.md): Float64 recurrence with
   Float32 storage, polar accuracy regression and measured map differences.
-- [Rotating HWP convolution](docs/hwp_convolution.md): Mueller mixing, 0f/2f/4f focal-plane Mueller tables in the form of Patanchon et al., the `2ψ+4η` convention, phase-bearing scans, and V=0 scope.
-- [Kappa estimation](docs/kappa_estimation.md): choose a candidate Fourier band
+- [Rotating HWP convolution](docs/src/man/hwp_convolution.md): Mueller mixing, 0f/2f/4f focal-plane Mueller tables in the form of Patanchon et al., the `2ψ+4η` convention, phase-bearing scans, and V=0 scope.
+- [Kappa estimation](docs/src/man/kappa_estimation.md): choose a candidate Fourier band
   with `estimate_kappa(; nside, lmax, nmax)` on the CPU (default `ε=1e-5`,
   optionally the sole positional argument), including
   the normalization, endpoint-only scope, and convergence-test caveats.
-- [HDF5 convolution and output](docs/hdf5_output.md): complete calls to
+- [HDF5 convolution and output](docs/src/man/hdf5_output.md): complete calls to
   `convolve_to_hdf5` and `convolve_detector_groups_to_hdf5`, runtime parameter
   defaults and tuning guidance, GPU scheduling, and the output-file schema.
 - [Tutorial notebook](notebook/tutorial.ipynb): generate a year of Falcons.jl
