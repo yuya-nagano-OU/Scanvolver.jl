@@ -1,5 +1,7 @@
 # GPUオンザフライ経路：ClaudeレビューP2への対応
 
+> **Status (2026-12-10):** historical record, kept as written. Any pending-review wording below is superseded; see [status.md](status.md) for the review outcome.
+
 2026-12-02。対象はClaudeの「GPUオンザフライ実装のClaudeレビュー」のP2-1〜6。
 基点`2f832a5`、ブランチ`codex/gpu-p2-review-fixes-20261202`。
 作業場所はpenzias2の`/home/penzias/scanvolver_gpu_p2_20261202`。

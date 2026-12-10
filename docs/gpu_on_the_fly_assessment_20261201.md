@@ -1,5 +1,7 @@
 # GPUオンザフライ・マルチディテクター経路の小規模検証
 
+> **Status (2026-12-10):** historical record, kept as written. Any pending-review wording below is superseded; see [status.md](status.md) for the review outcome.
+
 2026-12-01 / Codex実装、Claudeの独立レビュー待ち。
 
 GPUポインティング生成から相対Euler角、raw momentの累積、検出器固有ビームの適用、演算子合算、2スカイの合算IQUマップまで接続した。検証用コードは `validation/gpu_pointing_geometry/` にある。全時間・全検出器の角度配列を保持せず、画素ブロックと時間チャンクの範囲で再生成する。科学精度やFalconsの公開APIを承認した結果ではない。

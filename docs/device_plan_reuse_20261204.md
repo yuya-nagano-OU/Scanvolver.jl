@@ -1,5 +1,7 @@
 # DevicePlanの再利用とManifest検査の省力化
 
+> **Status (2026-12-10):** historical record, kept as written. Any pending-review wording below is superseded; see [status.md](status.md) for the review outcome.
+
 2026-12-04、penzias2。Claudeレビューに残っていた「計画の作り直しとManifestの読み直し」に対応。
 基点は自動パラメータ選択の`379a688`、実装は`f97790a`。独立レビュー待ち。push・マージなし。
 

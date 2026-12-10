@@ -1,5 +1,7 @@
 # GPU pointing-to-map completion assessment
 
+> **Status (2026-12-10):** historical record, kept as written. Any pending-review wording below is superseded; see [status.md](status.md) for the review outcome.
+
 Recorded 2026-12-02. Branch `codex/gpu-on-the-fly-completion-20261201`, based on
 `7677d82`; numerical measurements below use clean `75fbc2d` unless stated
 otherwise. Implementation and execution: Codex, on **penzias2**. Independent

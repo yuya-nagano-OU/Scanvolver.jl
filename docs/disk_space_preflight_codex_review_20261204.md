@@ -1,5 +1,7 @@
 # 出力容量の事前チェック：Codexレビューと検証の引継ぎ
 
+> **Status (2026-12-10):** historical record, kept as written. Any pending-review wording below is superseded; see [status.md](status.md) for the review outcome.
+
 2026-12-04、penzias2。Claude CLIが実装した`3dd8b8c2e4430effe5b135010ecbce947d211826`をCodexがレビューした。
 Claudeは実装後に利用上限で停止したため、Codexが未完の検証・証跡監査・報告を引き継いだ。
 基点は`91a7627`。独立ブランチ`claude/disk-space-preflight-20261204`のみで作業し、push・マージはしていない。

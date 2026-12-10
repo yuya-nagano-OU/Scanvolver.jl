@@ -1,5 +1,7 @@
 # GPUオンザフライ：強制終了試験で見つけたメタデータ破損の修正
 
+> **Status (2026-12-10):** historical record, kept as written. Any pending-review wording below is superseded; see [status.md](status.md) for the review outcome.
+
 2026-12-02。P2修正の再レビューを待つ間に、ClaudeレビューのP3「強制終了からの再開」を検査した。
 Penziasの別worktree `/home/penzias/scanvolver_gpu_p3_checks_20261202`、
 ブランチ `codex/gpu-p3-resilience-checks-20261202`。基点はP2最終 `a85e866`。

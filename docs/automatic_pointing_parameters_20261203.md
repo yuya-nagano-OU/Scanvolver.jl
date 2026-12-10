@@ -1,5 +1,7 @@
 # GPUポインティング経路のパラメータ自動選択
 
+> **Status (2026-12-10):** historical record, kept as written. Any pending-review wording below is superseded; see [status.md](status.md) for the review outcome.
+
 2026-12-03、penzias2。ユーザーの「できる？ その前にするべきことがある？」を受け、先にメモリ・添字制限、手動指定、再開時の固定を整理し、それを含めて実装した。
 基点`2fa0707`（再開時の分割固定）。実装`c5ef61e`。独立レビュー待ち、push・マージなし。
 

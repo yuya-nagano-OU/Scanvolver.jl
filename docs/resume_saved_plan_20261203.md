@@ -1,5 +1,7 @@
 # GPUチェックポイント再開時に保存済みブロック分割を使う
 
+> **Status (2026-12-10):** historical record, kept as written. Any pending-review wording below is superseded; see [status.md](status.md) for the review outcome.
+
 2026-12-03、penzias2で実装・検証。ClaudeのP3「再開時の分割がGPUの空きメモリで変わる」への対応。
 基点は大規模HDF5の事前確保・読取り専用拒否の最終`867f780`。その修正とFloat64グループ和を保持している。
 実装は`35e6237`、検査追加は`2a15d1b`。独立レビューは未実施。push・マージなし。

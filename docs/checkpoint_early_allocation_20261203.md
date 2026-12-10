@@ -1,5 +1,7 @@
 # 大規模HDF5チェックポイントの事前確保と中断再開
 
+> **Status (2026-12-10):** historical record, kept as written. Any pending-review wording below is superseded; see [status.md](status.md) for the review outcome.
+
 2026-12-03、penzias2で実装・検証。Claudeの追加P2（本番サイズの書込み・flush中に終了するとchunk索引が壊れる）への対応。
 独立レビュー待ち。push・マージはしていない。
 

@@ -21,10 +21,29 @@ The package can be loaded and its CPU preparation/reference routines can be
 tested without a GPU. Functions whose names end in `_gpu` and the `*_to_hdf5`
 drivers require `CUDA.functional() == true`.
 
-GPU ringD angles, trigonometric functions, seeds and recurrences are evaluated
-in Float64 for both output precisions. `precision=Float32` keeps the ringD
-buffer in `ComplexF32` and uses Float32 for downstream moments, operators and
-harmonic contractions. No additional Float64 ringD buffer is allocated.
+Recorded GPU checks used Julia 1.12.6, CUDA.jl 6.5.1 and, for the on-the-fly
+pointing path, Falcons 1.1.0 pinned to URL revision
+`09087784b3f7aff2085b6e8d221d1c4f53e2ef82`. CUDA.jl 5 remains within the
+compatibility bounds but was not rerun for the latest changes.
+
+## Precision
+
+`precision=Float32` selects a compute precision, not a storage precision:
+
+- Scan moments, beam operators and harmonic contractions use Float32.
+- GPU ringD angles, trigonometric functions, seeds and recurrences are always
+  evaluated in Float64; a Float32 run rounds once when storing the ringD buffer
+  in `ComplexF32` ([details](docs/ringd_precision.md)). No additional Float64
+  ringD buffer is allocated.
+- Pointing geometry, psi/HWP demodulation, shared-beam group sums and the
+  per-pixel normal-equation statistics remain Float64.
+- In the on-the-fly pointing path (`convolve_pointing_to_hdf5`) the stored IQU
+  maps and raw RHS are always Float64/ComplexF64, so a Float32 run does not
+  halve the output size. The scan-buffer drivers store the element type
+  selected by `map_precision` (default: the input precision).
+
+Whether Float32 is accurate enough is a scientific decision for each use; see
+the [scientific accuracy status](docs/status.md#scientific-accuracy-status).
 
 ## Installation
 
@@ -79,11 +98,64 @@ pixel-ordered scan buffer and the prepared skies and beams, convolves every
 ring on one or more GPUs, and writes the `(I, Q, U)` maps of every sky and beam
 to an HDF5 file ring by ring.
 
+## GPU on-the-fly pointing (Falcons extension)
+
+`using Scanvolver, Falcons` loads `ScanvolverFalconsExt`. It generates
+pointings and relative Euler angles on the GPU, accumulates raw scan moments,
+combines many detectors with their own beams and weights, and writes one
+combined IQU map per input sky with verified pixel-block checkpoints:
+
+```julia
+using Scanvolver, Falcons, TOML
+cfg = TOML.parsefile("config.toml")
+plan = plan_pointing_convolution(cfg, harmonic_input_dir; device=0)
+summary = convolve_pointing_to_hdf5(cfg, harmonic_input_dir, new_output_dir;
+    plan.options...)
+```
+
+Use `devices=[0,1]` for one worker per GPU followed by a verified merge.
+Setup, configuration keys, memory planning, resume and the validation tests
+are described in [the GPU pointing README](validation/gpu_pointing_geometry/README.md).
+The Falcons calls go through a private bridge pinned to the revision above;
+an upstream public Falcons API has not been agreed yet.
+
+## Matched Q/U detector pairs
+
+Supply one Q+ beam per pair and select `detector_pair`:
+
+```julia
+# Scan-buffer drivers: one combined pair map per input Q+ beam.
+beam = prepare_blm(cp, qplus_blm; detector_pair=:qpair)   # or :upair
+
+# On-the-fly path: each [[detector]] entry is a base trajectory with its Q+ beam.
+cfg["convolution"]["detector_pair"] = "qpair"            # or "upair"
+```
+
+The default is `:none` / `"none"`, the unchanged single-analyzer behaviour.
+`qpair` forms Q+/Q- (analyzers at 0/90 degrees) and `upair` U+/U- (45/135)
+from the TEB beam before any HWP mixing: Q+=(T,E,B), Q-=(T,-E,-B),
+U+=(T,-B,E), U-=(T,B,-E). Only the polarization response rotates; the
+intensity beam shape and ellipse orientation stay common. The intensity and
+polarization parts are prepared separately, so a common intensity signal is
+not subtracted after rounding.
+
+In the on-the-fly output, `hits` and the per-detector diagnostics count each
+base-trajectory sample once, while `weight_sum`, the normal-equation
+statistics, the RHS and the IQU map include both analyzers (a unit-weight
+pair has `weight_sum` equal to twice its hits). Several trajectories in pair
+mode are map-made jointly; two trajectories give four analyzers.
+See [detector pairs](docs/detector_pairs_gpu.md) and
+[HDF5 output](docs/hdf5_output.md#matched-q-or-u-pairs-from-one-beam).
+
 ## Documentation
 
+- [Status](docs/status.md): review outcome of each change, recorded
+  environment, and what has and has not been scientifically evaluated.
 - [Matched Q/U detector pairs](docs/detector_pairs_gpu.md): one Q+ beam and
   one trajectory per pair, shared scan-buffer or GPU on-the-fly execution.
-
+- [GPU on-the-fly pointing](validation/gpu_pointing_geometry/README.md):
+  Falcons-driven pointing generation, multi-detector combination, planning,
+  checkpoints, multi-GPU merge and the validation tests.
 - [GPU ringD precision](docs/ringd_precision.md): Float64 recurrence with
   Float32 storage, polar accuracy regression and measured map differences.
 - [Rotating HWP convolution](docs/hwp_convolution.md): Mueller mixing, 0f/2f/4f focal-plane Mueller tables in the form of Patanchon et al., the `2ψ+4η` convention, phase-bearing scans, and V=0 scope.
@@ -111,14 +183,19 @@ to an HDF5 file ring by ring.
   (`convolve_detector_groups_to_hdf5`)
 - Multi-GPU ring scheduling
 - Per-pixel `(I, Q, U)` solve for each ring
+- Matched Q/U detector pairs from one Q+ beam (scan-buffer and on-the-fly)
+- GPU on-the-fly pointing with many detectors, a common HWP, automatic memory
+  planning, checkpoints and two-GPU merge (Falcons extension)
 
 Current limitations:
 
 - Production convolution requires CUDA; CUDA is not an optional dependency in
   this development release.
-- Rotating HWP/Mueller convolution supports TEB inputs with V=0; use `prepare_hwp_blm` for HWP runs, with either a rotating matrix (`mueller`) or 0f/2f/4f tables (`mueller_0f`, `mueller_2f`, `mueller_4f`). One table applies to all beams in a call.
-- The HDF5 drivers record which rings are complete but do not resume an
-  interrupted run.
+- Rotating HWP/Mueller convolution supports TEB inputs with V=0; use `prepare_hwp_blm` for HWP runs, with either a rotating matrix (`mueller`) or 0f/2f/4f tables (`mueller_0f`, `mueller_2f`, `mueller_4f`). One table applies to all beams in a call; detector-specific HWP tables are not supported.
+- The scan-buffer HDF5 drivers record which rings are complete but do not
+  resume an interrupted run; the on-the-fly pointing driver resumes from
+  verified pixel-block checkpoints.
+- Detector noise is not simulated.
 - Julia versions older than 1.12 have not yet been validated.
 
 ## Testing
@@ -131,9 +208,11 @@ Pkg.test()
 ```
 
 GPU tests run when `CUDA.functional()` is true and otherwise skip their GPU
-bodies. With a functional CUDA device (Julia 1.12.6, CUDA.jl 6.3.1) all 3,843
-tests pass. The two-GPU cases of the HDF5 tests run only with at least two
-devices and two Julia threads, for example `Pkg.test(julia_args=["--threads=2"])`.
+bodies. With two functional RTX A6000 GPUs (Julia 1.12.6, CUDA.jl 6.5.1), the
+package tests at `a215b37` passed 5,949 assertions. The two-GPU cases of the
+HDF5 tests run only with at least two devices and two Julia threads, for
+example `Pkg.test(julia_args=["--threads=2"])`. The on-the-fly pointing tests
+live in `validation/gpu_pointing_geometry` and run separately (see its README).
 
 The GitHub Actions job uses a CPU-only runner without a functional CUDA device.
 A green GitHub Actions run therefore validates the CPU paths and CUDA-less package loading,
