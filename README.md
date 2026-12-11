@@ -76,18 +76,31 @@ to an HDF5 file ring by ring.
 
 ## Documentation
 
-- [Rotating HWP convolution](docs/hwp_convolution.md): Mueller mixing, 0f/2f/4f focal-plane Mueller tables in the form of Patanchon et al., the `2ψ+4η` convention, phase-bearing scans, and V=0 scope.
-- [Kappa estimation](docs/kappa_estimation.md): choose a candidate Fourier band
+**[Documentation site](https://yuya-nagano-ou.github.io/Scanvolver.jl/)**:
+start with the complete [small HWP workflow](docs/src/getting_started.md),
+then consult the [API reference](docs/src/api.md) and user guides.
+
+- [Inputs and conventions](docs/src/man/inputs.md): harmonic layouts, angles,
+  resolution and precision.
+- [Skies and detector groups](docs/src/man/detectors.md): `numofsky`,
+  `numofbeam`, individual maps and joint detector solves.
+- [Rotating HWP convolution](docs/src/man/hwp_convolution.md): Mueller mixing, 0f/2f/4f focal-plane Mueller tables in the form of Patanchon et al., the `2ψ+4η` convention, phase-bearing scans, and V=0 scope.
+- [Kappa estimation](docs/src/man/kappa_estimation.md): choose a candidate Fourier band
   with `estimate_kappa(; nside, lmax, nmax)` on the CPU (default `ε=1e-5`,
   optionally the sole positional argument), including
   the normalization, endpoint-only scope, and convergence-test caveats.
-- [HDF5 convolution and output](docs/hdf5_output.md): complete calls to
+- [HDF5 convolution and output](docs/src/man/hdf5_output.md): complete calls to
   `convolve_to_hdf5` and `convolve_detector_groups_to_hdf5`, runtime parameter
   defaults and tuning guidance, GPU scheduling, and the output-file schema.
 - [Tutorial notebook](notebook/tutorial.ipynb): generate a year of Falcons.jl
   pointings in monthly chunks for a few rings, prepare harmonic inputs, run
   GPU convolution, and read and plot the HDF5 results. See the
   [notebook setup](notebook/README.md) for its environment and GPU requirements.
+
+To build the site locally, run `julia --project=docs -e 'using Pkg; Pkg.instantiate()'`
+and `julia --project=docs docs/make.jl`. See
+[Contributing to the documentation](docs/src/contributing.md) for preview,
+CPU checks, GPU example validation and GitHub Pages deployment.
 
 ## Current scope
 
