@@ -2,14 +2,15 @@
 
 ## CPU documentation checks
 
-The documentation workflow runs on a GitHub-hosted CPU runner. It builds the
-HTML site, checks exported docstring coverage and internal documentation links,
-and executes the `jldoctest` examples in [Getting started](getting_started.md).
-Those examples prepare nonzero sky/beam inputs and phase-bearing scan buffers
-for one and two detectors without calling GPU convolution.
+The documentation build (`julia --project=docs docs/make.jl`) runs on a CPU.
+It builds the HTML site, checks exported docstring coverage and internal
+documentation links, and executes the `jldoctest` examples in
+[Getting started](getting_started.md). Those examples prepare nonzero sky/beam
+inputs and phase-bearing scan buffers for one and two detectors without calling
+GPU convolution. It is not run by GitHub Actions; run it locally.
 
-A green CPU documentation job confirms those steps. It does not establish
-that a GPU convolution example ran.
+A successful CPU documentation build confirms those steps. It does not
+establish that a GPU convolution example ran.
 
 ## GPU example
 

@@ -15,7 +15,6 @@ makedocs(
     checkdocs=:exports,
     format=Documenter.HTML(
         prettyurls=get(ENV, "CI", "false") == "true",
-        canonical="https://yuya-nagano-ou.github.io/Scanvolver.jl/",
         edit_link="main",
     ),
     pages=[
