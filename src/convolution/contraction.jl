@@ -116,17 +116,27 @@ function accumulate_convolution_tile_gemm_gpu!(
 
     alpha = one(Complex{T})
     beta = one(Complex{T})
-    for scan_weight in 1:_CONVOLUTION_SCAN_WEIGHTS
-        _CONVOLUTION_CUBLAS.gemm_strided_batched!(
-            'N',
-            'N',
-            alpha,
-            sky_ring,
-            view(effective_beam, :, :, :, scan_weight),
-            beta,
-            view(accumulated, :, :, :, scan_weight),
-        )
+    views = Any[]
+    try
+        for scan_weight in 1:_CONVOLUTION_SCAN_WEIGHTS
+            effective_view = view(effective_beam, :, :, :, scan_weight)
+            accumulated_view = view(accumulated, :, :, :, scan_weight)
+            push!(views, effective_view, accumulated_view)
+            _CONVOLUTION_CUBLAS.gemm_strided_batched!(
+                'N',
+                'N',
+                alpha,
+                sky_ring,
+                effective_view,
+                beta,
+                accumulated_view,
+            )
+        end
+    finally
+        CUDA.synchronize()
+        for array in views
+            array isa CuArray && CUDA.unsafe_free!(array)
+        end
     end
-    CUDA.synchronize()
     return accumulated
 end

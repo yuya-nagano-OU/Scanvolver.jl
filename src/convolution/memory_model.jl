@@ -63,7 +63,10 @@ function ring_memory_bytes(
     # full -lstop:lstop.
     pair_count =
         Int128(cp.lstop + 1) + Int128(Mmax) * Int128(2 * cp.lstop + 1)
-    ringd_plan = pair_count * (Int128(5) * int32_bytes + Int128(2) * real_bytes)
+    # m, M, l0 and the two powers as Int32, the sign in the compute precision
+    # and the log coefficient in Float64 (the seed is always built in Float64).
+    ringd_plan = pair_count *
+        (Int128(5) * int32_bytes + real_bytes + Int128(sizeof(Float64)))
     ringd = Int128(2 * cp.lstop + 1) * M_count * l_count * complex_bytes
     accumulated = skies * beams * Int128(actives) * 2 * complex_bytes
     persistent = ringd_plan + ringd + accumulated

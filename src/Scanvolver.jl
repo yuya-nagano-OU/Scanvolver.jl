@@ -39,12 +39,17 @@ include("mapmaking.jl")
 include("pipeline/hdf5_file.jl")
 include("pipeline/convolve_to_hdf5.jl")
 include("pipeline/detector_groups.jl")
+include("pipeline/pointing_source.jl")
+include("pipeline/pointing_hdf5.jl")
+include("pipeline/disk_space.jl")
+include("pipeline/detector_pairs.jl")
 
 export ConvolutionParams, Angles, show_cp
 export PreparedAlm, prepare_alm, alm_slice
 export GPUAlm, upload_alm_gpu
 export PreparedBlm, prepare_blm, blm_slice, beam_batches
 export PreparedHWPBlm, prepare_hwp_blm
+export PreparedDetectorPair, detector_pair_beams
 export ScanMomentPlan, chebyshev_nodes, automatic_beta_max, automatic_scan_plan
 export scan_moments_cpu, scan_moments_gpu
 export scan_moments_direct_gpu, scan_moments_gemm_gpu
@@ -69,6 +74,9 @@ export ring_memory_bytes, max_indexable_l_tile, streamed_tile_bytes
 export resident_ring_bytes, plan_beam_batches, sky_ring_fft_workspace_bytes
 export RingConvolution, ring_stokes
 export convolve_to_hdf5, read_ring_hdf5
+export convolve_pointing_to_hdf5, read_pointing_hdf5, merge_pointing_hdf5
+export plan_pointing_convolution
+export pointing_checkpoint_bytes, pointing_disk_requirement, disk_space_report, InsufficientDiskSpaceError
 export convolve_detector_groups_to_hdf5, detector_group_batches
 export grouped_ring_stokes, reduce_detector_accumulators, read_group_ring_hdf5
 

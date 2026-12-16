@@ -6,3 +6,6 @@ Manifest-v*.toml
 
 # Local working notes; not part of the package.
 CLAUDE.md
+
+# Generated documentation.
+docs/build/

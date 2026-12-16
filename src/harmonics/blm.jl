@@ -80,12 +80,18 @@ function _check_blm_inputs(
 end
 
 """
-    prepare_blm(cp, blm; input_basis=:teb, precision=Float64)
-    prepare_blm(cp, blms; input_basis=:teb, precision=Float64)
+    prepare_blm(cp, blm; input_basis=:teb, precision=Float64, detector_pair=:none)
+    prepare_blm(cp, blms; input_basis=:teb, precision=Float64, detector_pair=:none)
 
 Prepare one or more beams for convolution from HEALPix/healpy packed
 non-negative-`n` coefficients. Each input beam is a matrix with shape
 `(3, (lmax+1)(lmax+2)/2)`.
+
+With `detector_pair=:qpair` or `:upair`, treat each input as a Q+ beam and
+return `PreparedDetectorPair`. Pass it to `convolve_to_hdf5` to share one
+trajectory and write one combined IQU map per pair. `cp.numofbeam` continues
+to count the supplied Q+ beams. The default `:none` preserves individual
+beam behavior. See `detector_pair_beams` for the physical beam rotations.
 
 With `input_basis=:teb`, the rows are converted to `(0,+2,-2)` using
 
@@ -113,12 +119,14 @@ function prepare_blm(
     blm::AbstractMatrix;
     input_basis::Symbol=:teb,
     precision::Type=Float64,
+    detector_pair::Symbol=:none,
 )
     return prepare_blm(
         cp,
         [blm];
         input_basis=input_basis,
         precision=precision,
+        detector_pair=detector_pair,
     )
 end
 
@@ -127,8 +135,11 @@ function prepare_blm(
     blms::AbstractVector;
     input_basis::Symbol=:teb,
     precision::Type=Float64,
+    detector_pair::Symbol=:none,
 )
     _check_blm_inputs(cp, blms, input_basis, precision)
+    detector_pair === :none || return _prepare_detector_pair(
+        cp, blms; detector_pair, input_basis, precision)
     return _prepare_blm(cp, blms, input_basis, precision)
 end
 
