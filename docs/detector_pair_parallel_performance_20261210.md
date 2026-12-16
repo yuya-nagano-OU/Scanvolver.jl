@@ -1,9 +1,12 @@
 # Matched pairs: two-GPU merge, resume and practical-size cost (2026-12-10)
 
 Status: measured on Penzias with the pinned environment (Julia 1.12.6,
-CUDA.jl 6.5.1, Falcons 1.1.0 at `0908778`, RTX A6000). **Not independently
-reviewed**; the test script and this text were written by the same agent
-(Claude CLI). Numerical source is `a215b37` (unchanged on this branch).
+CUDA.jl 6.5.1, Falcons 1.1.0 at `0908778`, RTX A6000). The test script and
+this text were written by one Claude CLI session. A separate Claude session
+reviewed them on 2026-12-16: the numbers match the stored results, and the
+test passed again (372/372) on a fresh clone. That is a second session of the
+same model, not a review by a different model or person. Numerical source is
+`a215b37` (unchanged on this branch).
 
 ## 1. Two GPUs, merge and resume against one GPU
 
@@ -116,7 +119,7 @@ For nside512/lmax1024, 21 skies, ideal HWP, Float32 or Float64, on a
 | GPU budget | 32 GiB per GPU (Float64 peak 30.6 GiB, Float32 15.7 GiB) | Sampled peaks above |
 | `kappa`, `beta_order` | 16, 16 | At this geometry and the m<=30 beam, orders 20 and 24 differ from 16 by at most 2.3e-11 relative (2026-12-05 high-order control, selected pixels on the same five rings) |
 | `bnmax` | the input beam truncation (30 here) | The stored beams are already truncated at m<=30; a measured beam is needed to set this value |
-| precision | Float64, or Float32 where the BB study in `science_pair_bb_20261210.md` shows the error is acceptable | Float32 halves memory and time |
+| precision | Float64. Float32 only where the BB study in `science_pair_bb_20261210.md` supports considering it and its error is accepted for the use (no adoption decision yet) | Float32 halves memory and time |
 
 The automatic planner ranks candidates by a count of chunks, blocks, tiles and
 batches, not by measured time. At this size its first choice was slower, so

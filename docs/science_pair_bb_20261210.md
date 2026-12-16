@@ -1,8 +1,12 @@
 # Matched-pair full-sky BB: Float32 versus Float64 (2026-12-10)
 
-Status: measured on Penzias with the pinned environment; **not independently
-reviewed** (analysis and this text were written by the same agent, Claude CLI).
-This is a numerical (rounding) study. It is not an absolute Float64 accuracy
+Status: measured on Penzias with the pinned environment. The analysis and this
+text were written by one Claude CLI session. A separate Claude session reviewed
+them on 2026-12-16 and recomputed the tables from the stored maps with its own
+script; that is a second session of the same model, not a review by a
+different model or person. The review limited the scope (on-the-fly path, one
+shared beam per pair) and the wording of the judgment; the numbers are
+unchanged. This is a numerical (rounding) study. It is not an absolute Float64 accuracy
 statement, not a cosmological r bias and not a component-separation result.
 
 ## Question
@@ -21,6 +25,7 @@ threshold or condition was tuned to it. The protocol was fixed before the runs
 | Item | Value |
 |---|---|
 | Source | `a215b37` in a separate detached worktree; src/ext SHA256 checked before and after each run |
+| Path | GPU on-the-fly pointing (`convolve_pointing_to_hdf5`). Both analyzers of a pair are built from one Q+ beam, so there is no beam mismatch within a pair |
 | Environment | Julia 1.12.6, CUDA.jl 6.5.1, Falcons 1.1.0 at `0908778`, RTX A6000 |
 | Resolution | nside128, lmax256, bnmax30, kappa16, beta_order16, rcond 0.01 |
 | Scan | one year at 5 Hz (157,680,000 base samples), interpolated 1 s anchors, LiteBIRD-like precession/spin, ecliptic |
@@ -81,7 +86,10 @@ Delta r below uses the pipeline template and l = 2-200 unless stated.
 - I-only inputs give **identically zero** Q/U in both precisions for the pair
   cases: the matched pair removes intensity before polarization is formed, so
   intensity-to-polarization leakage of the Float32 error is zero by
-  construction here.
+  construction here. This holds because the on-the-fly path forms the pair's
+  intensity and polarization from one shared beam before the HWP. A real pair
+  with mismatched beams, pointing or gains has intensity-to-polarization
+  leakage, and its Float32 rounding was not measured.
 
 ### Float32 minus Float64
 
@@ -229,22 +237,34 @@ Float32 there, and a pair costs the same as one detector.
 
 ## Judgment
 
-The decision below is conditional on this configuration. No acceptance
-threshold was agreed before the study; the numbers are compared with
+The assessment below is not an adoption decision. No accuracy threshold has
+been agreed, before or after the study; the numbers are only compared with
 1e-8 (the stated wish), 2.95e-7 (6.5e-6/22) and 6.5e-6 (per effect).
 
-| Use | Float32 | Reason |
+It applies only to this configuration. In particular:
+- All runs used the on-the-fly path. There the pair's intensity and
+  polarization are prepared separately before the HWP, and both analyzers
+  share one Q+ beam, so an I-only sky gives exactly zero Q/U by construction.
+- Real pairs have beam mismatch, which brings back intensity-to-polarization
+  leakage; its Float32 rounding was not measured.
+- The scan-buffer pair path (`prepare_blm` / `prepare_hwp_blm` with
+  `detector_pair`) builds the two analyzer beams (I+P and I-P) and combines
+  their accumulators in the working precision. These results do not carry
+  over to it; it has no Float32 BB measurement.
+
+| Use (on-the-fly path, one shared beam per pair) | Float32 | Reason |
 |---|---|---|
-| Matched pairs with an ideal HWP, CMB-dominated maps (lensing, tensor, CMB channels) | **Adopt** (conditional) | Signed delta r at most 1.2e-9 (l = 2-200) and +4e-9 (l = 30-200); error auto 1e-14 |
-| Matched pairs with an ideal HWP, 402 GHz foreground-dominated maps, if 1e-8 applies to the map error of that channel | **Hold; use Float64** | Noise-like rounding at foreground amplitude gives error auto 2.0-2.6e-8 and a toy signed shift of -2.4e-7. That is above 1e-8, below 2.95e-7 and 27 times below 6.5e-6 |
+| Matched pairs with an ideal HWP, CMB-dominated maps (lensing, tensor, CMB channels) | **Can be considered** | Signed delta r at most 1.2e-9 (l = 2-200) and +4e-9 (l = 30-200); error auto 1e-14 |
+| Matched pairs with an ideal HWP, 402 GHz foreground-dominated maps, if 1e-8 applies to the map error of that channel | **Prefer Float64** | Noise-like rounding at foreground amplitude gives error auto 2.0-2.6e-8 and a toy signed shift of -2.4e-7. That is above 1e-8, below 2.95e-7 and 27 times below 6.5e-6 |
 | Same, if the 402 GHz channel enters the CMB solution only with a small component-separation weight | **Undecided** | The residual scales with the square of that weight; component separation was not evaluated |
 | Matched pairs without a HWP | Float64 for a 1e-8 goal | The l = 30-200 CMB shift is +1.2e-8 |
 | Single-detector mode (`detector_pair="none"`) | **Float64** | Float32 rounding of the intensity reaches polarization: CMB signed up to 2.2e-8, toy -8.9e-6 |
 
-Float32 is therefore not rejected wholesale. It is adequate where the
-matched pair and the HWP keep intensity and foreground-sized rounding out of
-B, and the remaining coherent gain (~1e-7) is either negligible (CMB) or
-calibrated. Where foreground-sized maps are differenced at the 1e-8 level,
+Float32 is therefore not ruled out. The numbers support considering it where
+the matched pair and the HWP keep intensity and foreground-sized rounding out
+of B, and the remaining coherent gain (5e-8 to 2e-7) is either negligible
+(CMB) or calibrated. Whether that is enough depends on a threshold that has
+not been agreed. Where foreground-sized maps are differenced at the 1e-8 level,
 Float64 costs about 1.9 times (nside512) to 3.6 times (nside128) the Float32
 time; its own accuracy (5.2e-11 against an independent TOD reference) is far
 below every value above.
@@ -259,6 +279,11 @@ Still open:
 
 - Synthetic m<=30 beam, one pair (two in D), nside128/lmax256, one year at
   5 Hz, no noise, no mask, no component separation.
+- On-the-fly path only. The scan-buffer pair path combines the two analyzers
+  differently and was not measured.
+- Both analyzers of a pair share one beam. Beam, pointing and gain mismatch
+  within a pair, and the Float32 rounding of the leakage they cause, were not
+  measured.
 - The raw foreground "delta r" is the size of the numerical error of a
   foreground-dominated channel, not an r bias.
 - The (CMB+FG) - FG toy subtracts a known foreground computed in the same

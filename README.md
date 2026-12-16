@@ -135,9 +135,12 @@ The default is `:none` / `"none"`, the unchanged single-analyzer behaviour.
 `qpair` forms Q+/Q- (analyzers at 0/90 degrees) and `upair` U+/U- (45/135)
 from the TEB beam before any HWP mixing: Q+=(T,E,B), Q-=(T,-E,-B),
 U+=(T,-B,E), U-=(T,B,-E). Only the polarization response rotates; the
-intensity beam shape and ellipse orientation stay common. The intensity and
-polarization parts are prepared separately, so a common intensity signal is
-not subtracted after rounding.
+intensity beam shape and ellipse orientation stay common. In the on-the-fly
+path the intensity and polarization parts are prepared separately before the
+HWP, so a common intensity signal is not subtracted after rounding. The
+scan-buffer drivers instead build the two analyzer beams (I+P and I-P) and
+combine their accumulators in the working precision; Float32 BB has not been
+measured for that path.
 
 In the on-the-fly output, `hits` and the per-detector diagnostics count each
 base-trajectory sample once, while `weight_sum`, the normal-equation
@@ -152,7 +155,7 @@ See [detector pairs](docs/src/man/detector_pairs.md) and
 - [Status](docs/status.md): review outcome of each change, recorded
   environment, and what has and has not been scientifically evaluated.
 - [Documentation sources](docs/src/index.md): the Documenter site
-  (build with `julia --project=docs docs/make.jl`; not yet deployed).
+  (build locally with `julia --project=docs docs/make.jl`; not published).
 - [Matched Q/U detector pairs](docs/src/man/detector_pairs.md): one Q+ beam and
   one trajectory per pair, shared scan-buffer or GPU on-the-fly execution.
 - [GPU on-the-fly pointing](validation/gpu_pointing_geometry/README.md):
@@ -162,7 +165,8 @@ See [detector pairs](docs/src/man/detector_pairs.md) and
   Float32 storage, polar accuracy regression and measured map differences.
 - [Matched-pair full-sky BB, Float32 versus Float64](docs/science_pair_bb_20261210.md):
   C_l^BB and delta r for CMB and 402 GHz foreground, with HWP, single-detector
-  and two-pair controls, and the conditional precision decision.
+  and two-pair controls, on the on-the-fly path with both analyzers built from
+  one beam. It shows where Float32 can be considered; no adoption decision.
 - [Pair two-GPU checks and practical-size cost](docs/detector_pair_parallel_performance_20261210.md):
   merge/resume against one GPU, nside512/lmax1024 timing and memory, and
   recommended planner settings.
