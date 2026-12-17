@@ -1,0 +1,44 @@
+name: Documentation
+
+# Builds the Documenter site and, through deploydocs in docs/make.jl, pushes it
+# to the gh-pages branch:
+#   push to main        -> dev/
+#   push of tag vX.Y.Z  -> vX.Y.Z/, and stable/ points at the newest release
+#   pull request        -> build and doctests only, nothing deployed
+# GitHub Pages serves the gh-pages branch (Settings -> Pages -> Deploy from a
+# branch -> gh-pages, / (root)).
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+# Deployments run one at a time so that two pushes to gh-pages never race;
+# a newer pull-request build cancels the older one.
+concurrency:
+  group: documentation-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  docs:
+    name: Build and deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write  # deploydocs pushes to the gh-pages branch
+    env:
+      JULIA_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1.12'
+      - uses: julia-actions/cache@v3
+      - name: Instantiate documentation environment
+        run: julia --project=docs --color=yes -e 'using Pkg; Pkg.instantiate()'
+      - name: Build, run doctests and deploy
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: julia --project=docs --color=yes docs/make.jl

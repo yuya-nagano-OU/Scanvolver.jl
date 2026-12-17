@@ -26,7 +26,19 @@ update the example or the documentation to match the supported behavior.
 
 ## Building and publishing
 
-The site is not built by GitHub Actions and is not published; build it
-locally with the commands above before changing the documentation. See the
-[Documenter manual](https://documenter.juliadocs.org/stable/) for the build
-options.
+The `Documentation` workflow (`.github/workflows/documentation.yml`) builds the
+site on GitHub Actions with the same doctests and checks as a local build.
+`deploydocs` in `docs/make.jl` then publishes it to the `gh-pages` branch,
+which GitHub Pages serves:
+
+| Event | Published at |
+|---|---|
+| Pull request | Nothing; the build and doctests must pass |
+| Push to `main` | [`dev/`](https://yuya-nagano-ou.github.io/Scanvolver.jl/dev/) |
+| Push of a tag `vX.Y.Z` | `vX.Y.Z/`, and [`stable/`](https://yuya-nagano-ou.github.io/Scanvolver.jl/stable/) points at the newest release |
+
+GitHub Pages must serve the `gh-pages` branch (Settings → Pages → Deploy from a
+branch → `gh-pages`, `/ (root)`); the first deployment creates that branch.
+Before tagging a release, set `version` in `Project.toml` to the tag. See the
+[Documenter manual](https://documenter.juliadocs.org/stable/) for the build and
+deployment options.
