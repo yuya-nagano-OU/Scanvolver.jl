@@ -1,6 +1,7 @@
 # Scanvolver.jl
 
 [![CI](https://github.com/yuya-nagano-OU/Scanvolver.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/yuya-nagano-OU/Scanvolver.jl/actions/workflows/CI.yml)
+[![Docs (dev)](https://img.shields.io/badge/docs-dev-blue.svg)](https://yuya-nagano-ou.github.io/Scanvolver.jl/dev/)
 
 Scanvolver.jl is a Julia package for GPU-accelerated, scan-aware beam
 convolution in cosmic microwave background (CMB) sky simulations. It builds
@@ -154,8 +155,10 @@ See [detector pairs](docs/src/man/detector_pairs.md) and
 
 - [Status](docs/status.md): review outcome of each change, recorded
   environment, and what has and has not been scientifically evaluated.
-- [Documentation sources](docs/src/index.md): the Documenter site
-  (build locally with `julia --project=docs docs/make.jl`; not published).
+- [Documentation site (dev)](https://yuya-nagano-ou.github.io/Scanvolver.jl/dev/):
+  the Documenter site built from `main`; `stable/` appears with the first tagged
+  release. Sources are in [docs/src](docs/src/index.md); build locally with
+  `julia --project=docs docs/make.jl`.
 - [Matched Q/U detector pairs](docs/src/man/detector_pairs.md): one Q+ beam and
   one trajectory per pair, shared scan-buffer or GPU on-the-fly execution.
 - [GPU on-the-fly pointing](validation/gpu_pointing_geometry/README.md):
