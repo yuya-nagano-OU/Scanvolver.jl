@@ -34,3 +34,12 @@ makedocs(
         "Contributing to the docs" => "contributing.md",
     ],
 )
+
+# Deployment happens only on GitHub Actions (.github/workflows/documentation.yml).
+# A push to main updates dev/; a pushed tag vX.Y.Z adds vX.Y.Z/ and points
+# stable/ at the newest release. Pull requests and local builds are not deployed.
+deploydocs(
+    repo="github.com/yuya-nagano-OU/Scanvolver.jl.git",
+    devbranch="main",
+    push_preview=false,
+)

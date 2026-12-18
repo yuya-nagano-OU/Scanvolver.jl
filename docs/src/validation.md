@@ -7,7 +7,9 @@ It builds the HTML site, checks exported docstring coverage and internal
 documentation links, and executes the `jldoctest` examples in
 [Getting started](getting_started.md). Those examples prepare nonzero sky/beam
 inputs and phase-bearing scan buffers for one and two detectors without calling
-GPU convolution. It is not run by GitHub Actions; run it locally.
+GPU convolution. GitHub Actions runs it for every pull request and every push
+to `main` (see [Contributing to the docs](contributing.md)); it can also be run
+locally.
 
 A successful CPU documentation build confirms those steps. It does not
 establish that a GPU convolution example ran.
