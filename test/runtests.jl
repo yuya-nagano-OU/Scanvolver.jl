@@ -2298,6 +2298,100 @@ end
     @test max_indexable_l_tile(cp, 16) == full_range
     @test_throws ArgumentError max_indexable_l_tile(cp, 0)
 
+    # The automatic beam batch: whatever it picks must fit its own budget and
+    # the Int32 ceiling on the widest ring, in whole detector groups.
+    many = ConvolutionParams(big; numofsky=22, numofbeam=100)
+    device_bytes = Int128(48) * 2^30
+    for multiple in (1, 4)
+        chosen = plan_beam_batches(many, Float32; available_bytes=device_bytes, multiple,
+                                   memory_fraction=0.7, max_l_tile=32)
+        batch = ConvolutionParams(many; numofbeam=chosen.batch_size)
+        @test chosen.batch_size % multiple == 0
+        @test 1 <= chosen.batch_size <= many.numofbeam
+        @test chosen.batch_count == cld(many.numofbeam, chosen.batch_size)
+        @test chosen.tile_count == cld(1201, chosen.l_tile)
+        @test 1 <= chosen.l_tile <= min(32, max_indexable_l_tile(batch, 2048))
+        @test chosen.tile_bytes ==
+            streamed_tile_bytes(batch, 2048, 2048, chosen.l_tile; precision=Float32)
+        @test chosen.tile_bytes <= chosen.tile_budget
+        @test chosen.resident_bytes == resident_ring_bytes(many, Float32)
+        @test chosen.tile_budget ==
+            floor(Int128, 0.7 * Float64(device_bytes - chosen.resident_bytes))
+    end
+    # Several HWP moment sets can exhaust a budget that fits a single set.
+    single_beam = ConvolutionParams(cp; numofbeam=1)
+    one_moment = plan_beam_batches(single_beam, Float64; available_bytes=device_bytes,
+                                   memory_fraction=1, l_tile=1)
+    limited_bytes = one_moment.resident_bytes + one_moment.tile_bytes
+    @test plan_beam_batches(single_beam, Float64; available_bytes=limited_bytes,
+                           memory_fraction=1, l_tile=1).batch_size == 1
+    @test_throws ArgumentError plan_beam_batches(single_beam, Float64;
+        available_bytes=limited_bytes, memory_fraction=1, l_tile=1, moment_count=5)
+    @test_throws ArgumentError resident_ring_bytes(cp, Float64; moment_count=0)
+
+    # 100 beams in five batches of 20; detector groups of four stay whole.
+    @test plan_beam_batches(many, Float32; available_bytes=device_bytes).batch_size == 20
+    @test plan_beam_batches(many, Float32; available_bytes=device_bytes, multiple=4).batch_size == 20
+    odd = ConvolutionParams(many; numofbeam=288)
+    @test plan_beam_batches(odd, Float32; available_bytes=device_bytes).batch_size == 20
+    @test plan_beam_batches(odd, Float32; available_bytes=device_bytes, multiple=8).batch_size == 24
+    # A device too small for 20 beams gets the largest batch that does fit.
+    tight = plan_beam_batches(many, Float32; available_bytes=Int128(99) * 2^30 ÷ 10)
+    @test 1 <= tight.batch_size < 20
+    @test tight.tile_bytes <= tight.tile_budget
+    wider = ConvolutionParams(many; numofbeam=tight.batch_size + 1)
+    @test streamed_tile_bytes(wider, 2048, 2048, 1; precision=Float32) +
+        ring_memory_bytes(wider, 2048, 2048, 1; precision=Float32).sky_ring > tight.tile_budget
+    # A fixed l tile is kept; a small problem takes every beam in one batch.
+    fixed = plan_beam_batches(many, Float32; available_bytes=device_bytes, l_tile=2)
+    @test fixed.l_tile == 2
+    small = plan_beam_batches(cp, Float64; available_bytes=device_bytes)
+    @test small.batch_size == cp.numofbeam
+    @test small.l_tile == min(full_range, 8)
+
+    # Automatic memory fraction and tile cap: the cuFFT workspace is charged as
+    # one more sky tile per multipole, and only the index limit caps the width.
+    automatic = plan_beam_batches(many, Float32; available_bytes=device_bytes)
+    automatic_cp = ConvolutionParams(many; numofbeam=automatic.batch_size)
+    charged = streamed_tile_bytes(automatic_cp, 2048, 2048, 1; precision=Float32) +
+        ring_memory_bytes(automatic_cp, 2048, 2048, 1; precision=Float32).sky_ring
+    @test automatic.tile_bytes == charged * automatic.l_tile
+    @test automatic.tile_budget == floor(Int128,
+        0.95 * Float64(device_bytes - automatic.resident_bytes)) - 16 * 2^20
+    @test automatic.tile_bytes <= automatic.tile_budget
+    @test automatic.l_tile <= max_indexable_l_tile(automatic_cp, 2048)
+    @test Scanvolver.resolve_memory_fraction(:auto) == (0.95, true)
+    @test Scanvolver.resolve_memory_fraction(0.5) == (0.5, false)
+    @test Scanvolver.resolve_max_l_tile(:auto, 1201) == 8
+    @test Scanvolver.resolve_max_l_tile(:auto, 3) == 3
+    @test automatic.l_tile == 8
+    @test Scanvolver.resolve_max_l_tile(8, 1201) == 8
+    @test_throws ArgumentError Scanvolver.resolve_memory_fraction(:half)
+    @test_throws ArgumentError Scanvolver.resolve_max_l_tile(0, 1201)
+
+    # Out-of-memory backoff: halve until it fits, never below one multipole,
+    # and only for an automatic tile and a device out-of-memory error.
+    attempts = Int[]
+    resets = Ref(0)
+    outcome = Scanvolver.with_tile_backoff(() -> resets[] += 1, 9; adaptive=true) do width
+        push!(attempts, width)
+        width > 3 && throw(CUDA.OutOfGPUMemoryError(1))
+        :done
+    end
+    @test outcome == (:done, 3, 2)
+    @test attempts == [9, 5, 3]
+    @test resets[] == 2
+    always = width -> throw(CUDA.OutOfGPUMemoryError(1))
+    @test_throws CUDA.OutOfGPUMemoryError Scanvolver.with_tile_backoff(always, () -> nothing, 4; adaptive=true)
+    @test_throws CUDA.OutOfGPUMemoryError Scanvolver.with_tile_backoff(always, () -> nothing, 4; adaptive=false)
+    @test_throws ErrorException Scanvolver.with_tile_backoff(
+        width -> error("other"), () -> nothing, 4; adaptive=true)
+    @test_throws ArgumentError plan_beam_batches(many, Float32; available_bytes=2^30)
+    @test_throws ArgumentError plan_beam_batches(many, Float32;
+        available_bytes=device_bytes, multiple=3)
+    @test_throws ArgumentError plan_beam_batches(many, Float32;
+        available_bytes=device_bytes, memory_fraction=0)
+
     if CUDA.functional()
         # The estimate must be the actual allocation, byte for byte.
         ring = 7
@@ -3587,6 +3681,59 @@ end
     end
 end
 
+@testset "ringD Float32 seeds" begin
+    # Each Float32 seed d^{l0}_{mM} (l0 = max(|m|, M)) must be one rounding of the
+    # Float64 seed, and the low-l chains must carry no common scale error. Before
+    # the seed was built in Float64, a Float32 60*log(2) made every seed in
+    # (2^-60, 1) 1.79e-6 too small: seed errors reached 4e-6 to 1e-5 and the
+    # chain medians of Float32/Float64 - 1 were -1.3e-6 to -2.2e-6 at every angle
+    # (mean -1.7e-6), a large-scale gain on every Float32 map. With Float64
+    # seeds the common gain disappeared. The complete recurrence now also uses
+    # Float64; high-l polar accuracy is checked in test_ringd_precision.jl.
+    # This older seed test intentionally uses exactly representable Float32 angles.
+    function middle(values)
+        sorted = sort(values)
+        count = length(sorted)
+        return isodd(count) ? sorted[(count + 1) ÷ 2] :
+            (sorted[count ÷ 2] + sorted[count ÷ 2 + 1]) / 2
+    end
+    cp = ConvolutionParams(nside_output=16, lstop=32, lmax=32, bnmax=8, κ=4)
+    if CUDA.functional()
+        Mmax = calc_Mmax(cp, cp.lstop)
+        chain_medians = Float64[]
+        for angle in (0.05, 0.41, 0.84, 1.2748, pi / 2, 2.3, 3.09)
+            beta = Float64(Float32(angle))
+            ringd64 = Array(CUDA.@sync _ringd_gpu(cp, beta))
+            ringd32 = Array(CUDA.@sync _ringd_gpu(cp, beta; precision=Float32))
+            value(ringd, l, m, M) = Float64(real(ringd[m + l + 1, M + min(Mmax, l) + 1, l + 1]))
+
+            seed_errors = Float64[]
+            for M in 0:Mmax, m in -cp.lstop:cp.lstop
+                l0 = max(abs(m), M)
+                expected = value(ringd64, l0, m, M)
+                abs(expected) > 1e-30 || continue
+                push!(seed_errors, value(ringd32, l0, m, M) / expected - 1)
+            end
+            @test length(seed_errors) > 100
+            @test maximum(abs, seed_errors) <= 2.5e-7
+
+            chain_errors = Float64[]
+            for l in 2:20, M in -min(Mmax, l):min(Mmax, l), m in -l:l
+                expected = value(ringd64, l, m, M)
+                abs(expected) > 1e-3 || continue
+                push!(chain_errors, value(ringd32, l, m, M) / expected - 1)
+            end
+            push!(chain_medians, middle(chain_errors))
+            @test abs(chain_medians[end]) <= 6e-7
+        end
+        @test abs(sum(chain_medians) / length(chain_medians)) <= 2e-7
+    else
+        @test_throws ArgumentError _ringd_gpu(cp, 0.5; precision=Float32)
+    end
+end
+
+include("test_ringd_precision.jl")
+
 @testset "Wigner Chebyshev table against ringD and upload" begin
     cp = ConvolutionParams(
         nside_output=2,
@@ -3908,6 +4055,50 @@ function hwp_test_scan(cp)
     return (; phi, theta, psi, eta, pixels, rings)
 end
 
+# A general 0f/2f/4f focal-plane response in the table format of Patanchon et al.
+function hwp_test_fourier_table(seed)
+    wave(a, b) = [sin(seed + a*i + b*j) for i in 1:4, j in 1:4]
+    m0f = [0.96 0 0 0; 0 0 0 0; 0 0 0 0; 0 0 0 -0.96] .+ 0.03 .* wave(0.7, 0.4)
+    m2f = (amplitude=0.02 .* (1.5 .+ wave(0.3, 1.1)), phase=2.5 .* wave(1.3, -0.6))
+    m4f = (amplitude=[0 0 0 0; 0 .95 .95 0; 0 .95 .95 0; 0 0 0 0] .+ 0.01 .* (1.5 .+ wave(0.9, 0.2)),
+           phase=[0 0 0 0; 0 0 -pi/2 0; 0 -pi/2 pi 0; 0 0 0 0] .+ 0.3 .* wave(-0.5, 0.8))
+    return (mueller_0f=m0f, mueller_2f=m2f, mueller_4f=m4f)
+end
+
+# Direct elementwise evaluation of the table at one HWP angle.
+hwp_test_fourier_response(table, eta) = table.mueller_0f .+
+    table.mueller_2f.amplitude .* cos.(2eta .+ table.mueller_2f.phase) .+
+    table.mueller_4f.amplitude .* cos.(4eta .+ table.mueller_4f.phase)
+
+function hwp_test_stokes_rotation(eta)
+    c, s = cos(2eta), sin(2eta)
+    return [1 0 0 0; 0 c s 0; 0 -s c 0; 0 0 0 1]
+end
+
+# Independent 16-angle Fourier analysis of R(-eta) M R(eta), as a table.
+function hwp_test_rotating_table(M)
+    angles = 2pi .* (0:15) ./ 16
+    samples = [hwp_test_stokes_rotation(-eta) * M * hwp_test_stokes_rotation(eta) for eta in angles]
+    coefficient(n) = sum(samples[k] .* cis(-n * angles[k]) for k in eachindex(angles)) ./ 16
+    harmonic(n) = (c = coefficient(n); (amplitude=2 .* abs.(c), phase=angle.(c)))
+    return (mueller_0f=real.(coefficient(0)), mueller_2f=harmonic(2), mueller_4f=harmonic(4))
+end
+
+# Conjugated effective beam sum_j f_j(eta) b_j at multipole l.
+function hwp_test_effective(prepared, eta, l)
+    nmax = min(prepared.effective_bnmax, l)
+    total = ntuple(_ -> zeros(ComplexF64, 2nmax + 1, prepared.numofbeam), 3)
+    for (mode, component) in zip(prepared.modes, prepared.components)
+        f = Scanvolver._hwp_modulation(mode, eta)
+        for (sum_block, block) in zip(total, blm_slice(component, l))
+            sum_block .+= f .* block
+        end
+    end
+    return total
+end
+
+hwp_test_error(a, b) = maximum(maximum(abs, x .- y) for (x, y) in zip(a, b))
+
 @testset "HWP phase transport and Fourier beams" begin
     cp = ConvolutionParams(nside_output=4,lmax=6,lstop=6,bnmax=3,κ=12,
                            HWP=true,HWP_rpm=46.)
@@ -4018,11 +4209,12 @@ end
         rawbeams=[hwp_test_coefficients(6,0.2),hwp_test_coefficients(6,0.7)]
         sky=prepare_alm(cp,rawsky)
         buffer=build_ring_scan_buffer(cp,scan.phi,scan.theta,scan.psi;hwp_angle=scan.eta)
-        cases=[("identity",Matrix{Float64}(I,4,4)),("ideal",_HWP_IDEAL_TEST),
-               ("random",_HWP_IDEAL_TEST .+ [0.03sin(0.7i+0.4j) for i in 1:4,j in 1:4])]
+        cases=[("identity",(mueller=Matrix{Float64}(I,4,4),)),("ideal",(mueller=_HWP_IDEAL_TEST,)),
+               ("random",(mueller=_HWP_IDEAL_TEST .+ [0.03sin(0.7i+0.4j) for i in 1:4,j in 1:4],)),
+               ("fourier",hwp_test_fourier_table(0.4))]
         mktempdir() do dir
-            for (label,M) in cases
-                beams=prepare_hwp_blm(cp,rawbeams;mueller=M)
+            for (label,response) in cases
+                beams=prepare_hwp_blm(cp,rawbeams;response...)
                 tod=hwp_test_direct_tod(cp,rawsky,beams,scan.phi,scan.theta,scan.psi,scan.eta)
                 @test maximum(abs,imag.(tod)) < 1e-12maximum(abs,tod)
                 expected=fill(NaN,cp.resol.numOfPixels,3,2,1)
@@ -4041,11 +4233,35 @@ end
                     actual=read(f["map"])
                     @test actual[unique(scan.pixels),:,:,:] ≈ expected[unique(scan.pixels),:,:,:] atol=3e-11 rtol=3e-10
                     @test read(attributes(f)["hwp_demodulation"]) == "2psi+4eta"
-                    @test read(f["hwp_mueller_iquv"]) == M
+                    if haskey(response,:mueller)
+                        @test read(attributes(f)["hwp_response"]) == "rotating"
+                        @test read(f["hwp_mueller_iquv"]) == response.mueller
+                    else
+                        @test read(attributes(f)["hwp_response"]) == "fourier"
+                        @test read(f["hwp_mueller_0f_iquv"]) == response.mueller_0f
+                        @test read(f["hwp_mueller_4f_phase_iquv"]) == response.mueller_4f.phase
+                    end
                 end
-                if label == "random"
+                # Automatic batching, memory and tiles must preserve all HWP
+                # modes, including their expanded Wigner order, on both GPUs.
+                automatic_target=joinpath(dir,label*"_automatic.h5")
+                convolve_to_hdf5(cp,buffer,sky,beams;output_path=automatic_target,
+                    rings=scan.rings,devices=:auto,beta_order=12,max_l_tile=2,rcond=1e-10)
+                h5open(automatic_target,"r") do f
+                    @test read(f["map"])[unique(scan.pixels),:,:,:] ≈ expected[unique(scan.pixels),:,:,:] atol=3e-11 rtol=3e-10
+                    @test read(attributes(f)["batch_size_setting"]) == "auto"
+                    @test read(attributes(f)["memory_fraction_setting"]) == "auto"
+                    @test read(attributes(f)["hwp_effective_bnmax"]) == beams.effective_bnmax
+                    @test read(f["hwp_fourier_modes"]) == string.(beams.modes)
+                    @test read(f["rings/scan_moment_builds"])[scan.rings] == fill(length(beams.modes),length(scan.rings))
+                    @test read(f["rings/kernel_builds"]) == read(f["rings/tile_count"]) .* length(beams.modes)
+                    @test read(f["rings/beam_applications"]) == read(f["rings/kernel_builds"])
+                    @test all(==(0),read(f["rings/tile_retries"]))
+                    @test all(==(4),read(f["rings/tile_count"])[scan.rings])
+                end
+                if label in ("random","fourier")
                     offsets=[0.23,0.8]; weights=[1.0,2.0]
-                    group_target=joinpath(dir,"grouped.h5")
+                    group_target=joinpath(dir,label*"_grouped.h5")
                     convolve_detector_groups_to_hdf5(cp,buffer,sky,beams;
                         output_path=group_target,rings=scan.rings,beta_order=12,l_tile=2,
                         detector_labels=["a","b"],detector_offsets=offsets,
@@ -4062,10 +4278,21 @@ end
                         end
                         @test grouped[pixel,:,1,1] ≈ normal\rhs atol=3e-11 rtol=3e-10
                     end
-                    single_target=joinpath(dir,"float32_direct.h5")
+                    automatic_group_target=joinpath(dir,label*"_grouped_automatic.h5")
+                    convolve_detector_groups_to_hdf5(cp,buffer,sky,beams;
+                        output_path=automatic_group_target,rings=scan.rings,devices=:auto,
+                        beta_order=12,max_l_tile=2,detector_labels=["a","b"],
+                        detector_offsets=offsets,detector_weights=weights,rcond=1e-10)
+                    h5open(automatic_group_target,"r") do f
+                        @test read(f["map"])[unique(scan.pixels),:,:,:] ≈ grouped[unique(scan.pixels),:,:,:] atol=3e-11 rtol=3e-10
+                        @test read(attributes(f)["batch_size_setting"]) == "auto"
+                        @test read(attributes(f)["group_batch_size"]) == 1
+                        @test read(f["rings/beam_applications"]) == read(f["rings/tile_count"]) .* length(beams.modes)
+                    end
+                    single_target=joinpath(dir,label*"_float32_direct.h5")
                     devices=length(CUDA.devices())>=2 && Threads.nthreads()>=2 ? [0,1] : [0]
                     convolve_to_hdf5(cp,buffer,prepare_alm(cp,rawsky;precision=Float32),
-                        prepare_hwp_blm(cp,rawbeams;mueller=M,precision=Float32);
+                        prepare_hwp_blm(cp,rawbeams;response...,precision=Float32);
                         output_path=single_target,rings=scan.rings,beam_batch_size=2,
                         devices,beta_order=12,l_tile=2,rcond=1e-10,moment_method=:direct)
                     single=h5open(f->read(f["map"]),single_target,"r")
@@ -4073,11 +4300,11 @@ end
                 end
                 # Optional out-of-repository fixture for an external LBS oracle.
                 fixture_dir=get(ENV,"SCANVOLVER_HWP_FIXTURES","")
-                if !isempty(fixture_dir)
+                if !isempty(fixture_dir) && haskey(response,:mueller)
                     mkpath(fixture_dir)
                     h5open(joinpath(fixture_dir,label*"_fixture.h5"),"w") do f
                         f["sky"]=rawsky; f["beam1"]=rawbeams[1]; f["beam2"]=rawbeams[2]
-                        f["mueller"]=M; f["phi"]=scan.phi; f["theta"]=scan.theta
+                        f["mueller"]=response.mueller; f["phi"]=scan.phi; f["theta"]=scan.theta
                         f["psi"]=scan.psi; f["eta"]=scan.eta; f["pixels"]=scan.pixels
                         f["tod"]=tod; f["expected_maps"]=expected
                         f["actual_maps"]=h5open(x->read(x["map"]),target,"r")
@@ -4129,7 +4356,15 @@ function lowell_test_moments(raw, lmax, bnmax)
     return mean, moment
 end
 
-function lowell_test_reference(raw, cp, mono, dipole, matrix, phi, theta, psi, eta)
+function lowell_test_reference(raw, cp, mono, dipole, matrix::AbstractMatrix, phi, theta, psi, eta)
+    # Intensity column of R(-eta) M R(eta) for a rotating HWP-frame matrix.
+    column(angle) = (c = cos(2angle); s = sin(2angle);
+        (matrix[1,1], c*matrix[2,1]-s*matrix[3,1], s*matrix[2,1]+c*matrix[3,1]))
+    return lowell_test_reference(raw, cp, mono, dipole, column, phi, theta, psi, eta)
+end
+
+# `column(eta)` is the focal-plane intensity column (M_II, M_QI, M_UI) at eta.
+function lowell_test_reference(raw, cp, mono, dipole, column::Function, phi, theta, psi, eta)
     mean, moment = lowell_test_moments(raw, cp.lmax, cp.bnmax)
     output = zeros(length(phi))
     vx, vy, vz = dipole
@@ -4140,10 +4375,9 @@ function lowell_test_reference(raw, cp, mono, dipole, matrix, phi, theta, psi, e
         local_d = [cos(psi[i])*dx+sin(psi[i])*dy,
                    -sin(psi[i])*dx+cos(psi[i])*dy, dz]
         integrals = mono*mean + moment*local_d
-        c, s = cos(2eta[i]), sin(2eta[i])
-        output[i] = integrals[1]*matrix[1,1] +
-            integrals[2]*(c*matrix[2,1]-s*matrix[3,1]) +
-            integrals[3]*(s*matrix[2,1]+c*matrix[3,1])
+        response = column(eta[i])
+        output[i] = integrals[1]*response[1] + integrals[2]*response[2] +
+            integrals[3]*response[3]
     end
     return output
 end
@@ -4241,4 +4475,201 @@ end
     @test Scanvolver._hwp_lowell_weights(0,0,2,4)[3] ≈ sqrt(5)/3 atol=1e-15
 end
 
+@testset "HWP Fourier response inputs, modes and provenance" begin
+    cp = ConvolutionParams(nside_output=4,lmax=6,lstop=6,bnmax=3,κ=12,numofbeam=2,HWP=true,HWP_rpm=0.)
+    raw = [hwp_test_coefficients(6,0.2), hwp_test_coefficients(6,0.7)]
+    table = hwp_test_fourier_table(0.4)
+    prepared = prepare_hwp_blm(cp,raw;table...)
+    @test prepared.modes == collect(Scanvolver._HWP_MODES)
+    @test prepared.effective_bnmax == 6
+    @test prepared.mueller === nothing
+    @test prepared.mueller_fourier.mueller_0f == table.mueller_0f
+    @test prepared.mueller_fourier.mueller_2f == table.mueller_2f
+    @test prepared.mueller_fourier.mueller_4f == table.mueller_4f
+    rotating = prepare_hwp_blm(cp,raw)
+    @test rotating.mueller == _HWP_IDEAL_TEST && rotating.mueller_fourier === nothing
+
+    zero_table = (amplitude=zeros(4,4), phase=zeros(4,4))
+    @test_throws ArgumentError prepare_hwp_blm(cp,raw;mueller=_HWP_IDEAL_TEST,mueller_0f=table.mueller_0f)
+    @test_throws ArgumentError prepare_hwp_blm(cp,raw;mueller_2f=table.mueller_2f)
+    @test_throws ArgumentError prepare_hwp_blm(cp,raw;mueller_0f=table.mueller_0f[1:3,1:3])
+    @test_throws ArgumentError prepare_hwp_blm(cp,raw;mueller_0f=fill(NaN,4,4))
+    @test_throws ArgumentError prepare_hwp_blm(cp,raw;mueller_0f=complex.(table.mueller_0f,1.0))
+    @test_throws ArgumentError prepare_hwp_blm(cp,raw;mueller_0f=table.mueller_0f,mueller_2f=table.mueller_2f.amplitude)
+    @test_throws ArgumentError prepare_hwp_blm(cp,raw;mueller_0f=table.mueller_0f,
+        mueller_2f=(amplitude=table.mueller_2f.amplitude,))
+    @test_throws ArgumentError prepare_hwp_blm(cp,raw;mueller_0f=table.mueller_0f,
+        mueller_4f=(amplitude=table.mueller_4f.amplitude,phase=fill(Inf,4,4)))
+    # An omitted harmonic is zero.
+    @test lowell_test_same(prepare_hwp_blm(cp,raw;mueller_0f=table.mueller_0f,mueller_4f=table.mueller_4f),
+        prepare_hwp_blm(cp,raw;mueller_0f=table.mueller_0f,mueller_2f=zero_table,mueller_4f=table.mueller_4f))
+
+    # The ideal HWP in the paper's format: 0f, plus 4f with phases 0, -pi/2, pi.
+    ideal = (mueller_0f=[1. 0 0 0; 0 0 0 0; 0 0 0 0; 0 0 0 -1],
+             mueller_4f=(amplitude=[0 0 0 0; 0 1. 1 0; 0 1 1 0; 0 0 0 0],
+                         phase=[0 0 0 0; 0 0 -pi/2 0; 0 -pi/2 pi 0; 0 0 0 0]))
+    from_table = prepare_hwp_blm(cp,raw;ideal...)
+    @test from_table.modes == [:constant,:cos4,:sin4]
+    @test maximum(hwp_test_error(hwp_test_effective(from_table,eta,l),hwp_test_effective(rotating,eta,l))
+                  for eta in (0.,0.37,1.9,-2.6) for l in 0:6) < 1e-15
+    tiny_amplitude = zeros(4,4); tiny_amplitude[1,2] = 1e-25
+    tiny = prepare_hwp_blm(cp,raw;ideal...,mueller_2f=(amplitude=tiny_amplitude,phase=zeros(4,4)))
+    @test tiny.modes == [:constant,:cos2,:cos4,:sin4]
+
+    # The V row and column do not contribute.
+    without_v(x) = (y = copy(x); y[4,:] .= 0; y[:,4] .= 0; y)
+    stripped = (mueller_0f=without_v(table.mueller_0f),
+                mueller_2f=map(without_v,table.mueller_2f), mueller_4f=map(without_v,table.mueller_4f))
+    @test lowell_test_same(prepared,prepare_hwp_blm(cp,raw;stripped...))
+
+    # Every component is a real Stokes beam.
+    @test all(begin
+            blocks = blm_slice(b,l); nmax = min(b.bnmax,l)
+            all(maximum(abs, blocks[s][-n+nmax+1,:] .- (-1.0)^n .* conj.(blocks[s == 1 ? 1 : 5-s][n+nmax+1,:])) < 1e-15
+                for n in -nmax:nmax for s in 1:3)
+        end for b in prepared.components for l in 0:6)
+
+    single = prepare_hwp_blm(cp,raw;table...,precision=Float32)
+    @test single.modes == prepared.modes
+    @test maximum(hwp_test_error(hwp_test_effective(single,eta,l),hwp_test_effective(prepared,eta,l))
+                  for eta in (0.,1.1) for l in 0:6) < 1e-6
+
+    batches = beam_batches(prepared,1)
+    @test length(batches) == 2
+    @test batches[2].blm.mueller === nothing
+    @test batches[2].blm.mueller_fourier == prepared.mueller_fourier
+    @test batches[2].blm.modes == prepared.modes
+
+    mktempdir() do dir
+        path = joinpath(dir,"fourier.h5")
+        h5open(f -> Scanvolver.write_hwp_provenance(f,prepared),path,"w")
+        h5open(path,"r") do f
+            @test read(attributes(f)["hwp_response"]) == "fourier"
+            @test read(f["hwp_mueller_0f_iquv"]) == table.mueller_0f
+            @test read(f["hwp_mueller_2f_amplitude_iquv"]) == table.mueller_2f.amplitude
+            @test read(f["hwp_mueller_2f_phase_iquv"]) == table.mueller_2f.phase
+            @test read(f["hwp_mueller_4f_amplitude_iquv"]) == table.mueller_4f.amplitude
+            @test read(f["hwp_mueller_4f_phase_iquv"]) == table.mueller_4f.phase
+            @test read(f["hwp_fourier_modes"]) == string.(prepared.modes)
+            @test !haskey(f,"hwp_mueller_iquv")
+        end
+        path = joinpath(dir,"rotating.h5")
+        h5open(f -> Scanvolver.write_hwp_provenance(f,rotating),path,"w")
+        h5open(path,"r") do f
+            @test read(attributes(f)["hwp_response"]) == "rotating"
+            @test read(f["hwp_mueller_iquv"]) == _HWP_IDEAL_TEST
+            @test !haskey(f,"hwp_mueller_0f_iquv")
+        end
+    end
+end
+
+@testset "HWP Fourier response against rotating, static and explicit oracles" begin
+    cp = ConvolutionParams(nside_output=4,lmax=6,lstop=6,bnmax=3,κ=12,numofbeam=2,HWP=true,HWP_rpm=0.)
+    raw = [hwp_test_coefficients(6,0.2), hwp_test_coefficients(6,0.7)]
+    etas = (0.0,0.41,1.3,2.9,-0.77,4.4)
+
+    # A rotated fixed matrix, tabulated by an independent Fourier analysis,
+    # reproduces the rotating model.
+    general = [0.9+0.1i-0.07j+0.05sin(3i+j) for i in 1:4, j in 1:4]
+    for M in (_HWP_IDEAL_TEST, _HWP_IDEAL_TEST .+ [0.03sin(0.7i+0.4j) for i in 1:4,j in 1:4], general)
+        rotating = prepare_hwp_blm(cp,raw;mueller=M)
+        tabulated = prepare_hwp_blm(cp,raw;hwp_test_rotating_table(M)...)
+        @test maximum(hwp_test_error(hwp_test_effective(tabulated,eta,l),hwp_test_effective(rotating,eta,l))
+                      for eta in etas for l in 0:6) < 1e-14
+    end
+    rawsky = hwp_test_coefficients(6,0.9)
+    scan = hwp_test_scan(cp)
+    direct(prepared) = hwp_test_direct_tod(cp,rawsky,prepared,scan.phi,scan.theta,scan.psi,scan.eta)
+    @test maximum(abs, direct(prepare_hwp_blm(cp,raw;hwp_test_rotating_table(general)...)) .-
+                       direct(prepare_hwp_blm(cp,raw;mueller=general))) < 1e-13
+
+    # Linearity: the response is five static Mueller elements modulated by
+    # f(eta). Each static element is the rotating model evaluated at eta=0.
+    table = hwp_test_fourier_table(0.4)
+    prepared = prepare_hwp_blm(cp,raw;table...)
+    A2, P2 = table.mueller_2f
+    A4, P4 = table.mueller_4f
+    channels = (table.mueller_0f, A2 .* cos.(P2), -A2 .* sin.(P2), A4 .* cos.(P4), -A4 .* sin.(P4))
+    static = [prepare_hwp_blm(cp,raw;mueller=M) for M in channels]
+    worst = 0.0
+    for eta in etas, l in 0:6
+        f = (1.0, cos(2eta), sin(2eta), cos(4eta), sin(4eta))
+        expected = ntuple(_ -> zeros(ComplexF64,2min(prepared.effective_bnmax,l)+1,2),3)
+        for (weight, element) in zip(f, static), (sum_block, block) in zip(expected, hwp_test_effective(element,0.0,l))
+            sum_block .+= weight .* block
+        end
+        worst = max(worst, hwp_test_error(hwp_test_effective(prepared,eta,l),expected))
+    end
+    @test worst < 1e-14
+
+    # Explicit shifted-beam formula with C(eta)=T*M(eta)*T' from the table
+    # evaluated directly at eta.
+    T3 = [1 0 0; 0 1/sqrt(2) im/sqrt(2); 0 1/sqrt(2) -im/sqrt(2)]
+    sigma, scale = (0,2,-2), (1.0,1/sqrt(2),1/sqrt(2))
+    physical = prepare_blm(ConvolutionParams(cp;HWP=false),raw)
+    worst = 0.0
+    for eta in etas, l in 2:6
+        C = T3 * hwp_test_fourier_response(table,eta)[1:3,1:3] * T3'
+        source = blm_slice(physical,l)
+        actual = hwp_test_effective(prepared,eta,l)
+        nmax, pmax = min(prepared.effective_bnmax,l), min(cp.bnmax,l)
+        for Y in 1:3, n in -nmax:nmax
+            expected = zeros(ComplexF64,2)
+            for X in 1:3
+                k = n - (sigma[X] - sigma[Y])
+                abs(k) <= pmax && (expected .+= scale[X]/scale[Y]*C[X,Y] .* source[X][k+pmax+1,:])
+            end
+            worst = max(worst, maximum(abs, actual[Y][n+nmax+1,:] .- expected))
+        end
+    end
+    @test worst < 1e-14
+end
+
+@testset "Low-ell HWP Fourier response against real-space TOD" begin
+    cp = ConvolutionParams(nside_output=4,lmax=6,lstop=6,bnmax=3,κ=12,numofbeam=2,HWP=true,HWP_rpm=0.)
+    mono, dipole = .7, [.31,-.22,.17]
+    sky = zeros(ComplexF64,3,28)
+    sky[1,1] = mono*sqrt(4pi)
+    sky[1,2] = dipole[3]*sqrt(4pi/3)
+    sky[1,8] = -(dipole[1]-im*dipole[2])*sqrt(2pi/3)
+    beams = [lowell_test_beam(6,.2), lowell_test_beam(6,.7)]
+    beams[2][1,:] .= 0 # P-only diagnostic in the same multi-beam call.
+    table = hwp_test_fourier_table(1.1)
+    @test all(!iszero, table.mueller_0f[2:3,1]) && all(!iszero, table.mueller_2f.amplitude[2:3,1]) &&
+          all(!iszero, table.mueller_4f.amplitude[2:3,1])
+    prepared = prepare_hwp_blm(cp,beams;table...,lowell_hwp=:full_sum)
+    phi, theta, psi, eta = Float64[], Float64[], Float64[], Float64[]
+    for ring in (4,7,11), position in (1,3), hit in 1:24
+        geometry = ring_geometry(cp,ring)
+        push!(phi,geometry.phi_pixels[position]); push!(theta,geometry.theta)
+        push!(psi,.43hit+.17position); push!(eta,.71hit+.23position+.13ring)
+    end
+    actual = hwp_test_direct_tod(cp,sky,prepared,phi,theta,psi,eta)
+    column(angle) = hwp_test_fourier_response(table,angle)[1:3,1]
+    reference = hcat([lowell_test_reference(beam,cp,mono,dipole,column,phi,theta,psi,eta) for beam in beams]...)
+    @test maximum(abs,imag.(actual)) < 1e-14
+    @test real.(actual) ≈ reference atol=2e-12 rtol=2e-11
+    @test maximum(abs,real.(actual[:,2])) > 1e-5
+
+    shifted = prepare_hwp_blm(cp,beams;table...)
+    @test lowell_test_same(shifted,prepared;first_l=2)
+    @test !lowell_test_same(shifted,prepared)
+    # Every channel, not just 2f, gains its own low-ell term.
+    @test shifted.modes == prepared.modes
+    @test all(blm_slice(a,l)[1] != blm_slice(b,l)[1]
+              for (a,b) in zip(shifted.components,prepared.components) for l in 0:1)
+
+    # Without I->Q,U coupling in any channel the option changes nothing.
+    without_qu(x) = (y = copy(x); y[2:3,1] .= 0; y)
+    uncoupled = (mueller_0f=without_qu(table.mueller_0f),
+                 mueller_2f=(amplitude=without_qu(table.mueller_2f.amplitude),phase=table.mueller_2f.phase),
+                 mueller_4f=(amplitude=without_qu(table.mueller_4f.amplitude),phase=table.mueller_4f.phase))
+    @test lowell_test_same(prepare_hwp_blm(cp,beams;uncoupled...),
+                           prepare_hwp_blm(cp,beams;uncoupled...,lowell_hwp=:full_sum))
+end
+
+include("test_hwp_patanchon.jl")
+include("test_pointing_hdf5.jl")
+include("test_detector_pairs.jl")
+include("test_detector_pair_physics.jl")
 include("test_spin_reduction.jl")

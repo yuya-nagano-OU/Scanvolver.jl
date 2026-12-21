@@ -47,6 +47,16 @@ _sr_relerr(a,b)=maximum(abs,a-b)/max(maximum(abs,a),maximum(abs,b),1e-30)
     @test reduced.contraction_workspace>0
     @test streamed_tile_bytes(cp,16,8,3;spin_reduction=true) >=
         reduced.sky_fft+reduced.sky_ring
+
+    packed = Scanvolver._pack_alm_host(prepared)
+    @test Scanvolver._pack_alm_host(prepared; spin_reduction=true) == packed[:,1:2,:,:]
+    chosen = plan_beam_batches(cp, Float64; available_bytes=2^30, spin_reduction=true)
+    @test chosen.resident_bytes == resident_ring_bytes(cp, Float64; spin_reduction=true)
+    @test chosen.resident_bytes < resident_ring_bytes(cp, Float64)
+    unit = ring_memory_bytes(cp,16,16,1; spin_reduction=true)
+    @test chosen.tile_bytes == chosen.l_tile * (
+        streamed_tile_bytes(cp,16,16,1; precision=Float64, spin_reduction=true) + unit.sky_fft)
+    @test chosen.tile_bytes <= chosen.tile_budget
 end
 
 function _sr_compare_tiles(T,hwp,ring)

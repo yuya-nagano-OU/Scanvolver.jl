@@ -133,12 +133,18 @@ function _build_spin_reduced_sky_ring(cp, ringd, alm::GPUAlm{T}, phi0,
         succeeded = true
         return _SpinReducedSkyRing(output,G,tiles)
     finally
-        CUDA.synchronize()
-        spectrum === nothing || CUDA.unsafe_free!(spectrum)
-        succeeded || output === nothing || CUDA.unsafe_free!(output)
-        if fft_plan !== nothing
-            finalize(fft_plan.p)
-            empty!(CUDA.CUFFT.idle_handles)
+        try
+            CUDA.synchronize()
+            if fft_plan !== nothing
+                _release_fft_plans!((fft_plan,))
+                empty!(CUDA.CUFFT.idle_handles)
+            end
+        catch
+            succeeded = false
+            rethrow()
+        finally
+            spectrum === nothing || CUDA.unsafe_free!(spectrum)
+            succeeded || output === nothing || CUDA.unsafe_free!(output)
         end
     end
 end
@@ -221,10 +227,16 @@ function accumulate_convolution_tile_gemm_gpu!(
     products = CUDA.zeros(T,ns,2nb,np)
     try
         for w in 1:2
-            _CONVOLUTION_CUBLAS.gemm_strided_batched!('N','N',one(T),
-                sky.values,view(effective,:,:,:,w),zero(T),products)
-            @cuda threads=_SKY_RING_THREADS blocks=cld(ns*nb*np,_SKY_RING_THREADS) _accumulate_spin_reduced_result_kernel!(
-                accumulated,products,Int32(w),Int32(ns),Int32(nb),Int32(np))
+            effective_view = view(effective, :, :, :, w)
+            try
+                _CONVOLUTION_CUBLAS.gemm_strided_batched!('N','N',one(T),
+                    sky.values,effective_view,zero(T),products)
+                @cuda threads=_SKY_RING_THREADS blocks=cld(ns*nb*np,_SKY_RING_THREADS) _accumulate_spin_reduced_result_kernel!(
+                    accumulated,products,Int32(w),Int32(ns),Int32(nb),Int32(np))
+            finally
+                CUDA.synchronize()
+                effective_view isa CuArray && CUDA.unsafe_free!(effective_view)
+            end
         end
         CUDA.synchronize()
     finally

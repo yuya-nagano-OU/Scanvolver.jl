@@ -68,6 +68,20 @@ function upload_alm_gpu(
     ))
     device_id === nothing || CUDA.device!(Int(device_id))
 
+    packed = _pack_alm_host(alm; spin_reduction)
+
+    return GPUAlm{T}(
+        CuArray(packed),
+        alm.lstart,
+        alm.lstop,
+        alm.lmax,
+        alm.numofsky,
+    )
+end
+
+"Pack one validated sky batch on the CPU, without requiring a CUDA device."
+function _pack_alm_host(alm::PreparedAlm{T}; spin_reduction::Bool=false) where {T}
+    _check_prepared_alm_for_upload(alm)
     spin_reduction && !_alm_has_spin_reality(alm) && throw(ArgumentError(
         "spin reduction requires real-Stokes sky coefficients, including m=0",
     ))
@@ -93,11 +107,5 @@ function upload_alm_gpu(
         end
     end
 
-    return GPUAlm{T}(
-        CuArray(packed),
-        alm.lstart,
-        alm.lstop,
-        alm.lmax,
-        alm.numofsky,
-    )
+    return packed
 end

@@ -18,13 +18,11 @@ julia --project=notebook -e 'using Pkg; Pkg.instantiate()'
 
 The `[sources]` entries in `notebook/Project.toml` resolve Scanvolver from the
 repository root and Falcons from commit
-`3a1fb5b6933b230423b4f856c40fa7a54b0f8dbc` (master on 2026-11-10). That
-Falcons revision uses the new `Observation` API and reports version `1.0.2`.
-The commit is pinned because older Falcons code can report the same version.
-The notebook environment uses CUDA 5, which this Falcons revision supports.
+`09087784b3f7aff2085b6e8d221d1c4f53e2ef82`, the same Falcons 1.1.0 revision
+used by Scanvolver's GPU pointing extension. The notebook supports CUDA 5 and 6.
 
 If this environment already has a Manifest from the old tutorial, run
-`julia --project=notebook -e 'using Pkg; Pkg.resolve(); Pkg.instantiate()'`.
+`julia --project=notebook -e 'using Pkg; Pkg.add(url="https://github.com/yusuke-takase/Falcons.jl", rev="09087784b3f7aff2085b6e8d221d1c4f53e2ef82"); Pkg.instantiate()'`.
 Restart the notebook kernel after changing dependencies; an already loaded
 Falcons module cannot be replaced by activating the new environment.
 

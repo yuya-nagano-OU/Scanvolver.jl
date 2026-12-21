@@ -1,0 +1,39 @@
+case_id = "pair_science_B_qpair_none_Float32"
+[harmonics]
+nside = 128
+lmax = 256
+bnmax = 30
+coordinates = "Ecliptic"
+[sky]
+count = 19
+[scan]
+mode = "interpolated"
+delta_time_s = 1.0
+sampling_rate_hz = 5.0
+start_time_simulation_s = 0.0
+precession_angle_deg = 37.5
+spin_angle_deg = 57.5
+precession_period_min = 192.348
+spin_rpm = 0.3
+hwp = "none"
+output_coordinates = "Ecliptic"
+
+[hwp]
+angular_speed_radpsec = 4.817108735504349
+start_angle_rad = 0.0
+[convolution]
+kappa = 16
+beta_order = 16
+precision = "Float32"
+detector_pair = "qpair"
+rcond = 0.01
+[[detector]]
+name = "A"
+focal_theta_deg = 0.0
+focal_phi_deg = 0.0
+orientation_deg = 0.0
+pol_angle_rad = 0.0
+start_time_s = 0.0
+duration_s = 31536000.0
+weight = 1.0
+beam_index = 1
