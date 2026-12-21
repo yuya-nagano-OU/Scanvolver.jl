@@ -1,6 +1,6 @@
 # Matched-pair practical-size timing scripts (2026-12-10)
 
-Scripts used for `docs/detector_pair_parallel_performance_20261210.md`, copied from
+Scripts used for [`docs/detector_pair_parallel_performance_20261210.md`](https://github.com/yuya-nagano-OU/Scanvolver.jl/blob/814c3a9/docs/detector_pair_parallel_performance_20261210.md) (a development record, removed from `docs/` after commit `814c3a9`), copied from
 `/mnt/data_sda/ssd_8TB/program/private/nagano/scanvolver/remaining_work_20261210/r2_perf/`
 on Penzias. They contain the absolute paths of that run and are kept as a record.
 

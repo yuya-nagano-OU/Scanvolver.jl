@@ -6,8 +6,12 @@ moments, applies each detector's own beam, sums weighted operators, and streams
 combined IQU maps to HDF5. No chronological or ring-sorted pointing file is an
 input. The path and its later fixes (P2/P3, preallocation, resume layout,
 automatic planning, DevicePlan reuse, disk preflight, ringD precision and
-matched detector pairs) have been independently reviewed; see
-[`docs/status.md`](../../docs/status.md). Scientific acceptance remains separate.
+matched detector pairs) have been independently reviewed; the review outcome
+of each change is in [`docs/status.md`](https://github.com/yuya-nagano-OU/Scanvolver.jl/blob/814c3a9/docs/status.md). Scientific acceptance
+remains separate.
+
+The development records cited in this README were removed from `docs/` after
+commit `814c3a9`; the links point to that commit.
 
 ## Environment and first run
 
@@ -160,7 +164,7 @@ Execution checks that plan against current memory before opening the checkpoint
 for writing. Use `resume_from=checkpoint_path` (or its directory) to recover all
 saved execution settings and blocks instead of selecting them again. The same
 worker setup is required for a parallel restart. See
-`../../docs/automatic_pointing_parameters_20261203.md` for constraints and
+[`automatic_pointing_parameters_20261203.md`](https://github.com/yuya-nagano-OU/Scanvolver.jl/blob/814c3a9/docs/automatic_pointing_parameters_20261203.md) for constraints and
 maximum-width memory measurements through lmax1024/nside512/21 skies.
 
 ## Memory, reuse, and transfers
@@ -183,7 +187,7 @@ Pointing geometry remains Float64. GPU ringD angles, trigonometric functions,
 seeds and recurrences also use Float64; a Float32 run stores ringD directly in
 `ComplexF32`, without an additional Float64 ringD buffer. This avoids the
 high-l polar errors that both the Float32 ring cosine and the Float32
-recurrence arithmetic produced (see `../../docs/ringd_precision.md`).
+recurrence arithmetic produced (see [`ringd_precision.md`](https://github.com/yuya-nagano-OU/Scanvolver.jl/blob/814c3a9/docs/ringd_precision.md)).
 Float32 selects moment/operator/harmonic arithmetic while preserving Float64
 psi/HWP demodulation and statistics.
 Maps and raw RHS are stored as Float64/ComplexF64. Float32's scientific error
@@ -232,7 +236,7 @@ device array bytes and estimated wrapper overhead; physical CUDA allocations can
 be larger and still need the separate allocator/library reserve. Plans that do
 not fit are constructed transiently and closed after use. Each GPU worker owns
 an independent cache. The summary's `plan_cache` records builds, hits and peak
-accounted bytes. See `../../docs/device_plan_reuse_20261204.md` for validation,
+accounted bytes. See [`device_plan_reuse_20261204.md`](https://github.com/yuya-nagano-OU/Scanvolver.jl/blob/814c3a9/docs/device_plan_reuse_20261204.md) for validation,
 isolated before/after timings and the distinction between upload byte savings
 and CPU preparation savings.
 
@@ -271,7 +275,7 @@ resume gives the saved layout and tile precedence. Other compatibility checks
 (inputs, config, coverage granularity, chunk capacity, source, versions, etc.)
 still apply. The summary reports `block_plan_source="checkpoint"`, actual
 `l_tile`, and the requested tile/pixel controls separately. See
-`../../docs/resume_saved_plan_20261203.md` for the budget-change regression.
+[`resume_saved_plan_20261203.md`](https://github.com/yuya-nagano-OU/Scanvolver.jl/blob/814c3a9/docs/resume_saved_plan_20261203.md) for the budget-change regression.
 The files are guarded against live input mutation, including cache hits.
 
 `read_pointing_hdf5` does not need Falcons. It accepts contiguous pixel/sky
@@ -308,7 +312,7 @@ does not need a second copy. A shortage raises `InsufficientDiskSpaceError`
 with needed/available/missing bytes. `disk_space_only=true` returns the report,
 `disk_space_check=false` skips it, and `plan.disk_space` lists planned files.
 It is a diagnostic, not a reservation. See the review and validation record
-`../../docs/disk_space_preflight_codex_review_20261204.md`.
+[`disk_space_preflight_codex_review_20261204.md`](https://github.com/yuya-nagano-OU/Scanvolver.jl/blob/814c3a9/docs/disk_space_preflight_codex_review_20261204.md).
 
 ## Validation scripts
 
@@ -382,8 +386,8 @@ this repository**: `run_completion_checks.py`, `run_measured.py`,
 reports record the results, the artifacts stay on penzias2, and every result
 keeps its recorded commit.
 
-- Completion assessment `../../docs/gpu_completion_assessment_20261201.md` and
-  finite checklist `../../docs/gpu_completion_plan_20261201.md`; artifacts in
+- Completion assessment [`gpu_completion_assessment_20261201.md`](https://github.com/yuya-nagano-OU/Scanvolver.jl/blob/814c3a9/docs/gpu_completion_assessment_20261201.md) and
+  finite checklist [`gpu_completion_plan_20261201.md`](https://github.com/yuya-nagano-OU/Scanvolver.jl/blob/814c3a9/docs/gpu_completion_plan_20261201.md); artifacts in
   `/home/penzias/scanvolver_gpu_completion_results_20261201`. That
   benchmark compared CPU latest-Falcons pointings plus the existing
   RingScanBuffer convolution, old cached pointings plus that convolution, and the
@@ -393,9 +397,9 @@ keeps its recorded commit.
   observations. Process memory was sampled from the process tree every 0.2 s,
   including runtime/context/allocator allocations; it is not an exact allocator
   high-water mark.
-- Earlier T3-T8 small-case results: `../../docs/gpu_on_the_fly_assessment_20261201.md`;
+- Earlier T3-T8 small-case results: [`gpu_on_the_fly_assessment_20261201.md`](https://github.com/yuya-nagano-OU/Scanvolver.jl/blob/814c3a9/docs/gpu_on_the_fly_assessment_20261201.md);
   artifacts in `/home/penzias/scanvolver_gpu_geometry_results_20261201`.
-- P2 review fixes: `../../docs/gpu_p2_assessment_20261202.md`; results in
+- P2 review fixes: [`gpu_p2_assessment_20261202.md`](https://github.com/yuya-nagano-OU/Scanvolver.jl/blob/814c3a9/docs/gpu_p2_assessment_20261202.md); results in
   `/home/penzias/scanvolver_gpu_p2_results_20261202`, checkout
   `/home/penzias/scanvolver_gpu_p2_20261202`.
 - Fresh-clone run of 25 scripts at `2b25f5b`:

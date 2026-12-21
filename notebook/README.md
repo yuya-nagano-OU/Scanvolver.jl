@@ -80,7 +80,7 @@ identical. The short scan has limited angle coverage: only 6, 3, and 6 of the
 were NaN for missing or insufficiently conditioned coverage, as expected.
 The default full year has not been rerun for this migration.
 Its toy harmonics and low sampling rate demonstrate usage, rather than a
-scientifically validated simulation. See the [HDF5 reference](../docs/hdf5_output.md)
+scientifically validated simulation. See the [HDF5 reference](../docs/src/man/hdf5_output.md)
 for runtime settings and output details.
 
 Notebook outputs are cleared in the repository so that local paths, hardware

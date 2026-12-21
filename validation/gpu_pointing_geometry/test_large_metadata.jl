@@ -19,7 +19,7 @@ layout=permutedims(reduce(hcat,([b.first_ring,b.last_ring,b.first_pixel,b.last_p
     w=ext.PointingCheckpoints.open_checkpoint(path,NPIX,NDET,NSKY,plan.blocks,fingerprint,provenance)
     w.state[1]=UInt8(3);ext.PointingCheckpoints.close_checkpoint!(w)
     # Disk size: every chunk is allocated before the first commit (intended,
-    # see docs/checkpoint_early_allocation_20261203.md), so the file follows
+    # see docs/checkpoint_early_allocation_20261203.md at commit 814c3a9), so the file follows
     # the shared schema estimate rather than staying sparse.
     estimate=pointing_checkpoint_bytes(NPIX,NDET,NSKY,nblocks;verify_hits=false,config_bytes=sizeof(provenance))
     @test estimate.data_bytes<=filesize(path)<=estimate.total_bytes
