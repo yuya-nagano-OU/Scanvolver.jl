@@ -1,6 +1,6 @@
 # Matched-pair practical-size timing scripts (2026-12-10)
 
-Scripts used for `docs/detector_pair_parallel_performance_20261210.md`, copied from
+Scripts used for [`docs/detector_pair_parallel_performance_20261210.md`](https://github.com/yuya-nagano-OU/Scanvolver.jl/blob/f81e2da/docs/detector_pair_parallel_performance_20261210.md) (a development record, removed from `docs/` after commit `f81e2da`), copied from
 `/path/to/scanvolver/remaining_work_20261210/r2_perf/`
 on the GPU machine. Paths are replaced by placeholders; the files are kept as a record.
 

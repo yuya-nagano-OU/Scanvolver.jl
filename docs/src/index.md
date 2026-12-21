@@ -45,6 +45,7 @@ available checks.
 | Simulate Q or U detector pairs from one beam | [Detector pairs](man/detector_pairs.md) |
 | Generate pointings on the GPU for many detectors | [GPU on-the-fly pointing](man/gpu_pointing.md) |
 | Choose a scan Fourier band | [Kappa estimation](man/kappa_estimation.md) |
+| Choose Float32 or Float64 | [Float32 or Float64](man/precision.md) |
 | Tune runtime settings or read files | [HDF5 output](man/hdf5_output.md) |
 | Look up a function | [API reference](api.md) |
 
