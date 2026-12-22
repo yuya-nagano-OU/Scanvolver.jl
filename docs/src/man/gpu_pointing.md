@@ -50,13 +50,37 @@ source. `devices=[0,1]` runs one worker per GPU on disjoint blocks and merges
 the verified shards with [`merge_pointing_hdf5`](@ref). Checkpoints are fully
 preallocated, and the required disk space is checked before writing.
 
+## Production-size settings
+
+The automatic planner ranks candidate plans by counting chunks, blocks, tiles
+and batches, not by measured time. At production size its first choice was
+slower than a fixed plan, so set the values below explicitly until its cost
+model is calibrated. They were measured for nside 512, lmax 1024, `bnmax` 30,
+21 skies, an ideal HWP and one base trajectory, on one 48 GiB RTX A6000:
+
+| Setting | Value |
+|---|---|
+| `l_tile` | 4 (or `max_l_tile=4`) |
+| `sky_batch_size` | 2 (or `max_sky_batch_size=2`) |
+| Pixel blocks | whole rings: `band_rings=1`, `max_pixels=2048` |
+| `chunk_capacity`, `coverage_block`, `workspace_limit` | 262144, 128, 128 MiB |
+| `device_budget_bytes` | 32 GiB per GPU |
+| `kappa`, `beta_order` | 16 and 16; orders 20 and 24 changed the result by at most 2.3e-11 relative |
+| `bnmax` | the truncation of the input beam |
+
+With these settings, five complete rings (4104 pixels, 195,084 hits from one
+year at 5 Hz) took 60 s in Float32 and 116 s in Float64, about 310 and 590 s
+per million hits. The GPU memory peaks were 15.7 GiB and 30.6 GiB. A matched
+Q/U pair costs the same as one detector. The automatic plan took 84 s for the
+same Float32 blocks.
+
 ## Precision
 
 `precision="Float32"` selects Float32 scan moments, operators and harmonic
 contractions. Pointing geometry, ringD recurrences, shared-beam group sums,
 psi/HWP demodulation and mapmaking statistics remain Float64, and the stored
-maps and RHS are Float64 in either case. Whether Float32 is accurate enough is
-a scientific decision for each application.
+maps and RHS are Float64 in either case. See [Float32 or Float64](precision.md)
+for the measured accuracy and how to choose.
 
 ## Further detail
 

@@ -1,6 +1,6 @@
 # Matched-pair full-sky BB study scripts (2026-12-10)
 
-Scripts used for `docs/science_pair_bb_20261210.md`, copied from the run directory
+Scripts used for [`docs/science_pair_bb_20261210.md`](https://github.com/yuya-nagano-OU/Scanvolver.jl/blob/f81e2da/docs/science_pair_bb_20261210.md) (a development record, removed from `docs/` after commit `f81e2da`), copied from the run directory
 `/path/to/scanvolver/remaining_work_20261210/pair_science/`
 on the GPU machine. Paths are replaced by placeholders; the files are kept as a record.
 They are not part of the package or its tests.

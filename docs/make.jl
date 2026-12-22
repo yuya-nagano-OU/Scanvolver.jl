@@ -27,6 +27,7 @@ makedocs(
             "Matched Q/U detector pairs" => "man/detector_pairs.md",
             "GPU on-the-fly pointing" => "man/gpu_pointing.md",
             "Choosing kappa" => "man/kappa_estimation.md",
+            "Float32 or Float64" => "man/precision.md",
             "HDF5 output and runtime options" => "man/hdf5_output.md",
         ],
         "Validation" => "validation.md",
