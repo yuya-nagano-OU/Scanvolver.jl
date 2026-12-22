@@ -1,11 +1,43 @@
 # HDF5 output
 
-`convolve_to_hdf5` convolves every sky with every beam on the rings of a scan
-and writes the `(I, Q, U)` maps to one HDF5 file, ring by ring.
-`convolve_detector_groups_to_hdf5` does the same with detector beams combined
-into groups before the solve. Neither holds a full-sky map in memory.
+## On-the-fly output
 
-## Calling
+[`convolve_pointing_to_hdf5`](@ref) writes the combined map of an
+[on-the-fly run](gpu_pointing.md) to `maps.h5` in the output directory, next to a
+run report, `summary.toml`, and one `coverage_*.h5` file per detector. Read it
+with [`read_pointing_hdf5`](@ref), which does not need Falcons:
+
+```julia
+result = read_pointing_hdf5("output/maps.h5")
+part = read_pointing_hdf5("output/maps.h5"; pixels=1:1024, skies=1:2)
+```
+
+| Field | Julia axes | Meaning |
+|:---|:---|:---|
+| `map` | `(pixel, I/Q/U, sky)` | Combined map in HEALPix RING order; unsolved pixels are `NaN` |
+| `hits` | `(pixel, detector)` | Samples of each detector |
+| `weight_sum` | `(pixel,)` | Sum of the detector weights over the samples |
+| `h2`, `h4` | `(pixel,)` | Weighted means of `exp(2iχ)` and `exp(4iχ)`, with `χ = ψ`, or `ψ + 2η` with a HWP |
+| `inverse_condition` | `(pixel,)` | Reciprocal condition number of the normal matrix, compared with `rcond` |
+| `weighted_rhs` | `(pixel, spin 0/spin 2, sky)` | Right-hand side of the normal equations |
+| `detector_psi2_sum`, `detector_psi4_sum` | `(pixel, detector)` | Per-detector sums of `exp(2iχ)` and `exp(4iχ)` |
+| `committed_pixels`, `block_completed`, `run_state` | | Completion records |
+| `provenance`, `fingerprint` | | Configuration, input and source hashes |
+
+By default the reader rejects an unfinished run. With `require_complete=false`
+it returns the committed pixels and masks the others.
+
+Python readers see the axes in reverse order: `f["map"]` has shape
+`(sky, I/Q/U, pixel)`, ready for healpy with RING ordering.
+
+## Scan-buffer drivers
+
+The rest of this page describes the drivers for
+[your own pointings](scan_buffer.md). `convolve_to_hdf5` convolves every sky with
+every beam on the rings of a scan and writes the `(I, Q, U)` maps to one HDF5
+file, ring by ring. `convolve_detector_groups_to_hdf5` does the same with
+detector beams combined into groups before the solve. Neither holds a full-sky
+map in memory.
 
 ### Matched Q or U pairs from one beam
 
@@ -239,7 +271,7 @@ rounding rather than bit for bit. The effective beams themselves are identical.
 Schema `EBCoDeCMB.beam_batched_hdf5.v1`:
 
 | Item | Meaning |
-|---|---|
+|:---|:---|
 | `map` | On disk `(sky, beam, 3, pixel)`: Stokes I/Q/U, HEALPix RING order |
 | `sky_ids`, `beam_ids` | Input IDs along each axis |
 | `beam_metadata/` | Per-beam vectors |
