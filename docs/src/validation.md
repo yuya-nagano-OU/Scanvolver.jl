@@ -39,10 +39,10 @@ analyzer beams, for Q and U pairs, Float32/Float64 and every common HWP
 response type; `test_detector_pair_parallel.jl` compares one GPU with two GPU
 workers plus merge and ordinary resume.
 
-GPU ringD recurrences are evaluated in Float64 for both precisions; the
-repository note `docs/ringd_precision.md` records the polar accuracy
-regression and its independent review. `docs/status.md` lists the review
-outcome of every change and what has not been scientifically evaluated.
+GPU ringD recurrences are evaluated in Float64 for both precisions, and
+`test/test_ringd_precision.jl` checks their accuracy near the poles.
+[Float32 or Float64](man/precision.md) summarizes the measured accuracy of
+both precisions and what has not been evaluated.
 
 ## Package tests and science comparisons
 

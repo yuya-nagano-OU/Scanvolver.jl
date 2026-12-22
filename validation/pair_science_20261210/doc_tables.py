@@ -1,4 +1,4 @@
-"""Markdown tables for docs/science_pair_bb_20261210.md from a report directory.
+"""Markdown tables for docs/science_pair_bb_20261210.md (at commit 814c3a9) from a report directory.
 usage: doc_tables.py REPORT_TAG   (reads report_<TAG>/delta_r_table.csv and analysis/*/gain_diagnostic.json)
 """
 from pathlib import Path
