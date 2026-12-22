@@ -32,7 +32,7 @@ site on GitHub Actions with the same doctests and checks as a local build.
 which GitHub Pages serves:
 
 | Event | Published at |
-|---|---|
+|:---|:---|
 | Pull request | Nothing; the build and doctests must pass |
 | Push to `main` | [`dev/`](https://yuya-nagano-ou.github.io/Scanvolver.jl/dev/) |
 | Push of a tag `vX.Y.Z` | `vX.Y.Z/`, and [`stable/`](https://yuya-nagano-ou.github.io/Scanvolver.jl/stable/) points at the newest release |
