@@ -1,36 +1,95 @@
-# GPU on-the-fly pointing
+# On-the-fly pointing
 
-Loading Falcons.jl together with Scanvolver activates the package extension
-`ScanvolverFalconsExt`:
+This is the standard way to run Scanvolver. The scan is described in a
+configuration, and the pointings and relative Euler angles are generated on the
+GPU in bounded time chunks, so no pointing file or scan buffer is needed.
+Loading Falcons.jl together with Scanvolver activates it:
 
 ```julia
-using Scanvolver, Falcons, TOML
+using Scanvolver, Falcons, CUDA, TOML
 cfg = TOML.parsefile("config.toml")
-plan = plan_pointing_convolution(cfg, harmonic_input_dir; device=0)
-summary = convolve_pointing_to_hdf5(cfg, harmonic_input_dir, new_output_dir;
-    plan.options...)
-maps = read_pointing_hdf5(joinpath(new_output_dir, "maps.h5"))
+plan = plan_pointing_convolution(cfg, input_dir; device=0)
+summary = convolve_pointing_to_hdf5(cfg, input_dir, new_output_dir; plan.options...)
+result = read_pointing_hdf5(joinpath(new_output_dir, "maps.h5"))
 ```
 
-The extension generates pointings and relative Euler angles on the GPU in
-bounded time chunks, so no chronological or ring-sorted pointing file is
-needed. For each pixel block it accumulates raw scan moments for every
+[Getting started](../getting_started.md) installs the required versions and runs
+a complete small example.
+
+For each pixel block the driver accumulates raw scan moments for every
 detector, applies each detector's own beam (detectors that share a beam and
 the common HWP response are summed before the beam is applied), and solves one
 Float64 normal system per pixel. The result is **one combined I/Q/U map per
 input sky** for all configured detectors.
 
+## Inputs
+
+`input_dir` contains `sky_alm.h5` (dataset `alm_teb`) and `beam_alm.h5`
+(dataset `blm_teb`), with Julia axes `(nalm, 3, nsky)` and `(nalm, 3, nbeam)`.
+Rows are T/E/B in full healpy packing. The sky coefficients are in the frame
+given by `harmonics.coordinates`; the beam coefficients are in the local optical
+frame, with the boresight along +z and the polarization reference along +x. See
+[Getting started](../getting_started.md#1.-Write-the-harmonic-inputs-(CPU)) for
+how to write them and [Inputs and conventions](inputs.md) for the packing.
+
 ## Configuration
 
-The TOML configuration has `[harmonics]` (`nside`, `lmax`, `bnmax`,
-coordinates), `[sky]`, `[scan]` (scan mode, sampling, precession/spin
-parameters, common time origin, `hwp = "none"`, `"ideal"`, `"mueller"` or
-`"fourier"`), `[hwp]`, `[convolution]` (`kappa`, `beta_order`, `precision`,
-`rcond`, optional `detector_pair`) and one `[[detector]]` entry per
-trajectory (focal-plane position, orientation, polarization angle, start time,
-duration, weight and beam index). Harmonic inputs are `sky_alm.h5` and
-`beam_alm.h5` in full healpy packing; beam coefficients are in the local
-optical frame.
+`cfg` is an ordinary dictionary, so values can also be set or changed in Julia,
+for example `cfg["convolution"]["kappa"] = 16`.
+
+**`[harmonics]`**
+
+| Key | Meaning |
+|:---|:---|
+| `nside` | Resolution of the output map |
+| `lmax` | Band limit; must match the packing of both input files |
+| `bnmax` | Largest azimuthal mode of the input beams |
+| `coordinates` | `"Ecliptic"` or `"Galactic"`: the frame of the sky coefficients |
+
+**`[scan]`**
+
+| Key | Meaning |
+|:---|:---|
+| `preset` | A Falcons satellite preset such as `"LiteBIRD"`, `"Planck"` or `"PICO"` |
+| `precession_angle_deg`, `precession_period_min`, `spin_angle_deg`, `spin_rpm` | A custom scan in place of `preset`; give all four |
+| `sampling_rate_hz` | Sampling rate |
+| `mode` | `"exact"` evaluates the attitude at every sample; `"interpolated"` interpolates between anchors `delta_time_s` apart |
+| `delta_time_s` | Anchor spacing; required for `"interpolated"` |
+| `start_time_simulation_s` | Common time origin of all detectors; required for `"interpolated"` and with a HWP |
+| `output_coordinates` | Must equal `harmonics.coordinates` |
+| `hwp` | `"none"`, `"ideal"`, `"mueller"` or `"fourier"` |
+
+**`[hwp]`**, unless `scan.hwp = "none"`
+
+| Key | Meaning |
+|:---|:---|
+| `angular_speed_radpsec` | Rotation speed: `2π * rpm / 60` |
+| `start_angle_rad` | HWP angle at the time origin; default 0 |
+| `mueller`, or `mueller_0f`, `mueller_2f`, `mueller_4f` | Response tables; see [HWP convolution](hwp_convolution.md) |
+| `lowell_hwp` | `"shifted"` (default) or `"full_sum"` |
+
+**`[convolution]`**
+
+| Key | Meaning |
+|:---|:---|
+| `kappa` | Scan Fourier band; see [Choosing kappa](kappa_estimation.md) |
+| `beta_order` | Chebyshev order within a pixel |
+| `precision` | `"Float64"` or `"Float32"`; see [Float32 or Float64](precision.md) |
+| `rcond` | Pixels whose normal matrix has a reciprocal condition number at or below this value become `NaN` |
+| `detector_pair` | `"none"` (default), `"qpair"` or `"upair"`; see [Detector pairs](detector_pairs.md) |
+
+**`[[detector]]`**, one entry per detector
+
+| Key | Meaning |
+|:---|:---|
+| `name` | Label stored in the output |
+| `focal_theta_deg`, `focal_phi_deg` | Position in the focal plane, relative to the boresight |
+| `orientation_deg` | Rotation of the beam and its polarization axis about the beam axis |
+| `pol_angle_rad` | Must be 0; use `orientation_deg` |
+| `start_time_s`, `duration_s` | Observing span |
+| `weight` | Positive weight in the combined map |
+| `beam_index` | 1-based beam in `beam_alm.h5`; defaults to the position of the entry |
+| `hwp_angle_offset_rad` | Added to the HWP angle for this detector; default 0 |
 
 One HWP response applies to all detectors. Detector-specific HWP tables and
 detector noise are not supported.
@@ -44,11 +103,19 @@ configured. Explicit positive values fix a parameter; impossible requests are
 rejected rather than silently degraded.
 
 Output is written per pixel block with verified integer hit counts from an
-independent prepass. An interrupted run resumes from its committed blocks with
-`resume=true`, reusing the saved layout and refusing changed inputs, settings or
-source. `devices=[0,1]` runs one worker per GPU on disjoint blocks and merges
-the verified shards with [`merge_pointing_hdf5`](@ref). Checkpoints are fully
-preallocated, and the required disk space is checked before writing.
+independent prepass. To resume an interrupted run from its committed blocks,
+plan again from its output directory:
+
+```julia
+plan = plan_pointing_convolution(cfg, input_dir; resume_from=output_dir)
+convolve_pointing_to_hdf5(cfg, input_dir, output_dir; plan.options...)
+```
+
+This reuses the saved layout and refuses changed inputs, settings or source.
+Planning with `devices=[0,1]` instead of `device` runs one worker per GPU on
+disjoint blocks and merges the verified shards with
+[`merge_pointing_hdf5`](@ref). Checkpoints are fully preallocated, and the
+required disk space is checked before writing.
 
 ## Production-size settings
 
@@ -59,7 +126,7 @@ model is calibrated. They were measured for nside 512, lmax 1024, `bnmax` 30,
 21 skies, an ideal HWP and one base trajectory, on one 48 GiB RTX A6000:
 
 | Setting | Value |
-|---|---|
+|:---|:---|
 | `l_tile` | 4 (or `max_l_tile=4`) |
 | `sky_batch_size` | 2 (or `max_sky_batch_size=2`) |
 | Pixel blocks | whole rings: `band_rings=1`, `max_pixels=2048` |

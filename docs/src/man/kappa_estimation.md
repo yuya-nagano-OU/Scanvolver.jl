@@ -8,10 +8,10 @@ GPU work, and does not require a sky or a beam file.
 using Scanvolver
 
 kappa = estimate_kappa(; nside=512, lmax=1000, nmax=200)  # 9, default ε=1e-5
-cp = ConvolutionParams(
-    nside_output=512, lmax=1000, lstop=1000, bnmax=200, κ=kappa,
-)
+cfg["convolution"]["kappa"] = kappa   # on-the-fly configuration
 ```
+
+With a scan buffer, pass it as `ConvolutionParams(...; κ=kappa)`.
 
 Output `nside`, `lmax`, and beam `nmax` are required **keyword-only** inputs.
 The positive **amplitude threshold** `ε` defaults to `1e-5` and is the only

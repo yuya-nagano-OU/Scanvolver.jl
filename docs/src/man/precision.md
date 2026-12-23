@@ -30,7 +30,7 @@ at ``m \le 30``, and no noise is added. All runs use the on-the-fly pointing
 path.
 
 | Comparison | Setup | Result |
-|---|---|---|
+|:---|:---|:---|
 | Float64 against an independent TOD reference (litebird\_sim/ducc0) | nside 512, lmax 1024, one detector, one year at 5 Hz, 21 skies, ideal 46 rpm HWP, five complete rings | Largest difference 5.2e-11 of the reference maximum |
 | Float32 − Float64 maps, matched Q pair | nside 512, lmax 1024, same five rings | Relative RMS (4–9)e-7 for I, Q and U (up to 2.2e-6 on the polar rings) |
 | Float32 − Float64 maps, one detector | same | Q/U relative RMS (5–66)e-6: intensity-sized rounding enters polarization |
