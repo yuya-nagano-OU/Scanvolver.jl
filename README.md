@@ -49,12 +49,22 @@ Whether Float32 is accurate enough is a scientific decision for each use; see
 ## Installation
 
 Scanvolver.jl is not registered in Julia's General registry. Install it directly
-from GitHub:
+from GitHub, together with Falcons.jl, which generates the pointings:
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/yuya-nagano-OU/Scanvolver.jl")
+Pkg.add([
+    PackageSpec(name="CUDA", version="6.5.1"),
+    PackageSpec(url="https://github.com/yusuke-takase/Falcons.jl",
+                rev="09087784b3f7aff2085b6e8d221d1c4f53e2ef82"),
+    PackageSpec(url="https://github.com/yuya-nagano-OU/Scanvolver.jl"),
+])
+Pkg.pin("CUDA")
 ```
+
+The on-the-fly driver accepts only this Falcons revision with CUDA.jl 6.5.1 or
+5.11.3. The Falcons calls go through a private bridge pinned to that revision; an
+upstream public Falcons API has not been agreed yet.
 
 For development, clone the repository and activate it:
 
@@ -64,72 +74,48 @@ Pkg.activate("path/to/Scanvolver.jl")
 Pkg.instantiate()
 ```
 
-## Quick start: prepare harmonic inputs
+## Quick start
 
-The following CPU-only example constructs a convolution configuration and
-prepares one sky and one beam from HEALPix/healpy packed non-negative-mode
-coefficients. The three rows are interpreted as `(T, E, B)`.
-
-```julia
-using Scanvolver
-
-lmax = 8
-ncoeff = (lmax + 1) * (lmax + 2) ÷ 2
-
-cp = ConvolutionParams(
-    nside_output=4,
-    lstart=0,
-    lstop=lmax,
-    lmax=lmax,
-    numofsky=1,
-    numofbeam=1,
-    bnmax=2,
-    κ=4,
-)
-
-alm_teb = zeros(ComplexF64, 3, ncoeff)
-blm_teb = zeros(ComplexF64, 3, ncoeff)
-
-prepared_alm = prepare_alm(cp, alm_teb)
-prepared_blm = prepare_blm(cp, blm_teb)
-```
-
-Full-sky convolution is `convolve_to_hdf5`: it takes the configuration, a
-pixel-ordered scan buffer and the prepared skies and beams, convolves every
-ring on one or more GPUs, and writes the `(I, Q, U)` maps of every sky and beam
-to an HDF5 file ring by ring.
-
-## GPU on-the-fly pointing (Falcons extension)
-
-`using Scanvolver, Falcons` loads `ScanvolverFalconsExt`. It generates
-pointings and relative Euler angles on the GPU, accumulates raw scan moments,
-combines many detectors with their own beams and weights, and writes one
-combined IQU map per input sky with verified pixel-block checkpoints:
+Describe the scan in a TOML file, put the sky and beam coefficients in
+`inputs/sky_alm.h5` and `inputs/beam_alm.h5`, and run:
 
 ```julia
-using Scanvolver, Falcons, TOML
+using Scanvolver, Falcons, CUDA, TOML
 cfg = TOML.parsefile("config.toml")
-plan = plan_pointing_convolution(cfg, harmonic_input_dir; device=0)
-summary = convolve_pointing_to_hdf5(cfg, harmonic_input_dir, new_output_dir;
-    plan.options...)
+plan = plan_pointing_convolution(cfg, "inputs")
+summary = convolve_pointing_to_hdf5(cfg, "inputs", "output"; plan.options...)
+result = read_pointing_hdf5("output/maps.h5")   # result.map: (pixel, I/Q/U, sky)
 ```
 
-Use `devices=[0,1]` for one worker per GPU followed by a verified merge.
-Setup, configuration keys, memory planning, resume and the validation tests
-are described in [the GPU pointing README](validation/gpu_pointing_geometry/README.md).
-The Falcons calls go through a private bridge pinned to the revision above;
-an upstream public Falcons API has not been agreed yet.
+The pointings and relative Euler angles are generated on the GPU, so no pointing
+file or scan buffer is needed. Many detectors, each with its own beam and weight,
+are combined into one IQU map per input sky, with verified pixel-block
+checkpoints. Plan with `devices=[0,1]` for one worker per GPU followed by a
+verified merge.
+
+A complete example runs from a checkout on a CUDA machine:
+
+```sh
+julia --project=docs -e 'using Pkg; Pkg.instantiate()'
+julia --project=docs docs/examples/on_the_fly.jl /tmp/scanvolver-first-run
+```
+
+[Getting started](docs/src/getting_started.md) explains the input files and the
+configuration, and [On-the-fly pointing](docs/src/man/gpu_pointing.md) lists every
+key. To use pointings you already have, build a scan buffer and call
+`convolve_to_hdf5`; see
+[Using your own pointings](docs/src/man/scan_buffer.md).
 
 ## Matched Q/U detector pairs
 
 Supply one Q+ beam per pair and select `detector_pair`:
 
 ```julia
-# Scan-buffer drivers: one combined pair map per input Q+ beam.
-beam = prepare_blm(cp, qplus_blm; detector_pair=:qpair)   # or :upair
-
 # On-the-fly path: each [[detector]] entry is a base trajectory with its Q+ beam.
 cfg["convolution"]["detector_pair"] = "qpair"            # or "upair"
+
+# Scan-buffer drivers: one combined pair map per input Q+ beam.
+beam = prepare_blm(cp, qplus_blm; detector_pair=:qpair)   # or :upair
 ```
 
 The default is `:none` / `"none"`, the unchanged single-analyzer behaviour.
@@ -159,9 +145,12 @@ See [detector pairs](docs/src/man/detector_pairs.md) and
   `julia --project=docs docs/make.jl`.
 - [Matched Q/U detector pairs](docs/src/man/detector_pairs.md): one Q+ beam and
   one trajectory per pair, shared scan-buffer or GPU on-the-fly execution.
-- [GPU on-the-fly pointing](validation/gpu_pointing_geometry/README.md):
-  Falcons-driven pointing generation, multi-detector combination, planning,
-  checkpoints, multi-GPU merge and the validation tests.
+- [On-the-fly pointing](docs/src/man/gpu_pointing.md): the configuration keys,
+  planning, checkpoints and several GPUs. The
+  [validation README](validation/gpu_pointing_geometry/README.md) covers the
+  pinned environment, the memory model and the validation tests.
+- [Using your own pointings](docs/src/man/scan_buffer.md): the scan-buffer route
+  for existing pointing arrays.
 - [Float32 or Float64](docs/src/man/precision.md): what Float32 changes,
   the measured accuracy of both precisions, and how to choose.
 - [Rotating HWP convolution](docs/src/man/hwp_convolution.md): Mueller mixing, 0f/2f/4f focal-plane Mueller tables in the form of Patanchon et al., the `2ψ+4η` convention, phase-bearing scans, and V=0 scope.

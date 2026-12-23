@@ -15,29 +15,46 @@ offset is also applied by the detector-group driver.
 
 ## Example
 
-For matched detector pairs, pass `detector_pair=:qpair` or `:upair` to
-`prepare_hwp_blm` with a single Q+ input beam. This rotates the analyzers
-before Mueller mixing and reuses one scan buffer for both. The resulting
-`convolve_to_hdf5` call writes one grouped IQU map per source beam; see
-[the paired-beam example](hdf5_output.md#matched-q-or-u-pairs-from-one-beam).
+Select the response in the [configuration](gpu_pointing.md#Configuration) of an
+on-the-fly run. For a rotating ideal HWP:
+
+```toml
+[scan]
+# ... scan settings ...
+start_time_simulation_s = 0.0   # time origin of the HWP angle
+hwp = "ideal"
+
+[hwp]
+angular_speed_radpsec = 4.817108735504349   # 46 rpm
+start_angle_rad = 0.0
+```
+
+For a non-ideal HWP described by one fixed matrix in the HWP frame, give the
+rows of the Mueller matrix:
+
+```toml
+[scan]
+hwp = "mueller"
+
+[hwp]
+angular_speed_radpsec = 4.817108735504349
+mueller = [[1.0, 0.0,  0.0,  0.0],
+           [0.0, 1.0,  0.0,  0.0],
+           [0.0, 0.0, -1.0,  0.0],
+           [0.0, 0.0,  0.0, -1.0]]
+```
+
+With a [scan buffer](scan_buffer.md), pass the same matrix during beam
+preparation, and the HWP angle of every sample to
+[`build_ring_scan_buffer`](@ref):
 
 ```julia
-using Scanvolver
-
-cp = ConvolutionParams(
-    nside_output=64, lmax=191, lstop=191, bnmax=10, κ=20,
-    numofsky=1, numofbeam=1, HWP=true, HWP_rpm=46.0,
-)
-
-# phi, theta, psi, eta: per-sample radians. alm_teb and blm_teb use the
-# full HEALPix m-major packed layout, with shape (3, (lmax+1)*(lmax+2)÷2).
-buffer = build_ring_scan_buffer(cp, phi, theta, psi; hwp_angle=eta)
-sky = prepare_alm(cp, alm_teb; precision=Float64)
 M = [1.0 0 0 0; 0 1 0 0; 0 0 -1 0; 0 0 0 -1]
 beam = prepare_hwp_blm(cp, blm_teb; mueller=M, precision=Float64)
-
-convolve_to_hdf5(cp, buffer, sky, beam; output_path="hwp_maps.h5")
 ```
+
+For matched detector pairs, `detector_pair` rotates the analyzers before Mueller
+mixing; see [Matched Q/U detector pairs](detector_pairs.md).
 
 The default Mueller matrix is the ideal HWP. The matrix is a finite real
 4×4 array in IQUV order. This first implementation accepts **TEB sky and beam
@@ -57,7 +74,34 @@ focal-plane entry its own 0f, 2f and 4f terms instead:
 M_ij(η) = M0f_ij + A2_ij cos(2η + φ2_ij) + A4_ij cos(4η + φ4_ij).
 ```
 
-Pass the tables in the same form as the paper:
+Pass the tables in the same form as the paper, with phases in radians. In an
+on-the-fly configuration (the rows below are the ideal HWP; replace them with
+your table):
+
+```toml
+[scan]
+hwp = "fourier"
+
+[hwp]
+angular_speed_radpsec = 4.817108735504349
+lowell_hwp = "full_sum"        # retain monopole and dipole leakage
+mueller_0f = [[1.0, 0.0, 0.0,  0.0],
+              [0.0, 0.0, 0.0,  0.0],
+              [0.0, 0.0, 0.0,  0.0],
+              [0.0, 0.0, 0.0, -1.0]]
+
+[hwp.mueller_4f]               # and [hwp.mueller_2f] in the same form
+amplitude = [[0.0, 0.0, 0.0, 0.0],
+             [0.0, 1.0, 1.0, 0.0],
+             [0.0, 1.0, 1.0, 0.0],
+             [0.0, 0.0, 0.0, 0.0]]
+phase = [[0.0,  0.0,                 0.0,                0.0],
+         [0.0,  0.0,                -1.5707963267948966, 0.0],
+         [0.0, -1.5707963267948966,  3.141592653589793,  0.0],
+         [0.0,  0.0,                 0.0,                0.0]]
+```
+
+With a scan buffer:
 
 ```julia
 beam = prepare_hwp_blm(cp, blm_teb;
@@ -87,28 +131,6 @@ The paper's table is computed for one detector position (incidence angle and
 azimuth around the HWP axis). Other detector positions need their own tables;
 the azimuth transformation is not applied by Scanvolver. A table yields only
 0f, 2f and 4f modulation, so the five existing Fourier modes are sufficient.
-
-`HWP_rpm` is required by the configuration even when measured `hwp_angle`
-samples are supplied; it is not used to replace those samples. Set it to zero
-when only explicit phases are relevant. Alternatively supply absolute times:
-
-```julia
-buffer = build_ring_scan_buffer(cp, phi, theta, psi;
-    time_array=seconds_since_reference_epoch, hwp_phase_rad=0.2)
-```
-
-The generated phase is `mod(2π * HWP_rpm / 60 * time + hwp_phase_rad, 2π)`.
-For a chunked scan use named tuples `(phi=..., theta=..., psi=...,
-hwp_angle=...)` or `(phi=..., theta=..., psi=..., time_array=...)`. A plain
-four-tuple is interpreted as `(phi, theta, psi, time_array)`. Times must share
-one reference epoch across all chunks. The buffer stores Float64 phases and
-permutes them together with the pointing samples.
-
-Old HWP-free caches contain neither HWP phases nor original sample times;
-their pixel-sorted array index cannot reconstruct the missing time stream.
-Build a phase-bearing buffer from the original samples for HWP runs. The old
-11-argument `RingScanBuffer` constructor is retained for importing HWP-free
-caches. Newly serialized buffers have an additional field.
 
 ## Fourier beams and scan moments
 

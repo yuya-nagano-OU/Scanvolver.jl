@@ -1,14 +1,16 @@
 # Matched detector pairs with shared GPU pointing
 
-Use one Q+ beam and one trajectory for each matched detector pair. The
-scan-buffer API is described in [HDF5 output](hdf5_output.md#matched-q-or-u-pairs-from-one-beam).
-The Falcons on-the-fly API selects the same physical model in its config:
+Use one Q+ beam and one trajectory for each matched detector pair. Select the
+pair in the configuration of an [on-the-fly run](gpu_pointing.md):
 
 ```julia
 cfg["convolution"]["detector_pair"] = "qpair"  # or "upair"; default "none"
 plan = plan_pointing_convolution(cfg, inputs)
 summary = convolve_pointing_to_hdf5(cfg, inputs, output; plan.options...)
 ```
+
+With a scan buffer, the same physical model is selected during beam preparation;
+see [HDF5 output](hdf5_output.md#Matched-Q-or-U-pairs-from-one-beam).
 
 Each `cfg["detector"]` entry specifies a **base trajectory**, using its Q+
 beam index. Do not duplicate entries or beam files for the generated partner.
