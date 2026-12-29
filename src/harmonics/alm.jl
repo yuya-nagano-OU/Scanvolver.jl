@@ -96,26 +96,30 @@ function _check_alm_inputs(
 end
 
 """
-    prepare_alm(cp, alm; input_basis=:teb, precision=Float64)
-    prepare_alm(cp, alms; input_basis=:teb, precision=Float64)
+    prepare_alm(cp, alm; input_basis=:teb, precision=Float64) -> PreparedAlm
+    prepare_alm(cp, alms; input_basis=:teb, precision=Float64) -> PreparedAlm
 
-Prepare one or more skies for convolution from HEALPix/healpy packed
-non-negative-`m` coefficients. Each input sky is a matrix with shape
-`(3, (lmax+1)(lmax+2)/2)`.
+Prepare the harmonic coefficients of one sky, or of a vector of skies, for the
+convolution.
 
-With `input_basis=:teb`, the three rows are interpreted as `(T,E,B)` and
-converted to `(spin 0, spin +2, spin -2)` using
+- `alm`: matrix of size `(3, (cp.lmax + 1) * (cp.lmax + 2) ÷ 2)`. The columns
+  follow the healpy packing for `m >= 0`: the coefficient `(l, m)` is in column
+  `m * (2cp.lmax + 1 - m) ÷ 2 + l + 1`. A vector must hold `cp.numofsky` matrices.
+- `input_basis`: `:teb` for rows `(T, E, B)` in the healpy convention, or `:spin`
+  for rows `(0, +2, -2)`.
+- `precision`: `Float32` or `Float64`. This is the compute precision of the
+  convolution, and the beams must be prepared with the same one.
+
+The coefficients must be in the same celestial frame as the pointings. The output
+maps have the unit of the sky coefficients.
+
+T/E/B rows are converted with
 
 ```math
-a_{+2}=-(a_E+i a_B), \\qquad a_{-2}=-(a_E-i a_B).
+a_{+2}=-(a_E+i a_B), \\qquad a_{-2}=-(a_E-i a_B),
 ```
 
-With `input_basis=:spin`, the rows are already `(0,+2,-2)`. In both cases,
-negative-`m` coefficients are reconstructed using
-`a_s(l,-m)=(-1)^m conj(a_{-s}(l,m))`.
-
-The result stores one ragged slice per `l`, avoiding padding every multipole
-to `2*lstop+1` before the later GPU upload step.
+and negative orders follow from `a_s(l,-m) = (-1)^m conj(a_{-s}(l,m))`.
 """
 function prepare_alm(
     cp::ConvolutionParams,

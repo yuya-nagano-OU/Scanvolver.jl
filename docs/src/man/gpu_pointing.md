@@ -28,7 +28,7 @@ input sky** for all configured detectors.
 (dataset `blm_teb`), with Julia axes `(nalm, 3, nsky)` and `(nalm, 3, nbeam)`.
 Rows are T/E/B in full healpy packing. The sky coefficients are in the frame
 given by `harmonics.coordinates`; the beam coefficients are in the local optical
-frame, with the boresight along +z and the polarization reference along +x. See
+frame, with the beam axis along +z and the polarization reference along +x. See
 [Getting started](../getting_started.md#1.-Write-the-harmonic-inputs-(CPU)) for
 how to write them and [Inputs and conventions](inputs.md) for the packing.
 
@@ -84,7 +84,7 @@ for example `cfg["convolution"]["kappa"] = 16`.
 |:---|:---|
 | `name` | Label stored in the output |
 | `focal_theta_deg`, `focal_phi_deg` | Position in the focal plane, relative to the boresight |
-| `orientation_deg` | Rotation of the beam and its polarization axis about the beam axis |
+| `orientation_deg` | Rotation of the beam and its polarization axis about the beam axis; see [Orientation of an on-the-fly detector](@ref) |
 | `pol_angle_rad` | Must be 0; use `orientation_deg` |
 | `start_time_s`, `duration_s` | Observing span |
 | `weight` | Positive weight in the combined map |

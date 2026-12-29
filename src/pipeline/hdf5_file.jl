@@ -158,6 +158,15 @@ function read_ring_maps(path, ring::Integer, skies, outputs, label)
     end
 end
 
-"""Read a completed ring as `(sky, beam, I/Q/U, ring_pixel)`; selections are ranges."""
+"""
+    read_ring_hdf5(path, ring; skies=nothing, beams=nothing)
+
+Read one ring of a file written by [`convolve_to_hdf5`](@ref). Returns an array with
+the axes `(sky, beam, I/Q/U, ring pixel)`.
+
+`ring` is 1-based, and [`ring_pixel_range`](@ref) gives the map pixels it covers.
+`skies` and `beams` select ranges such as `1:2`; `nothing` reads all. A ring that was
+not completely written raises an `ArgumentError`.
+"""
 read_ring_hdf5(path, ring::Integer; skies=nothing, beams=nothing) =
     read_ring_maps(path, ring, skies, beams, "beam")

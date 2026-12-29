@@ -1,23 +1,18 @@
 """
     RingScanBuffer
 
-A pointing store ordered by HEALPix pixel, so that one ring is a contiguous
-slice and one pixel a contiguous sub-slice of it.
+Pointing samples sorted by HEALPix pixel, as returned by
+[`build_ring_scan_buffer`](@ref).
 
-`make_ring_angles(cp, geometry, phi, theta, psi)` walks the whole time stream
-once per ring, which is fine for a single ring and hopeless for a sphere: a
-year of samples would be traversed `4*nside - 1` times. This bins every sample
-once instead.
-
-The HWP path also retains a fourth per-sample array, `hwp_angle`, in the
-beam focal-plane frame. It is permuted with all three pointing arrays.
-HWP-free buffers keep this array empty.
-
-`pixel_offsets` is indexed relative to `first_pixel`, so a ring range much
-narrower than the sphere does not pay for the whole map. Samples inside one
-pixel are in arbitrary order: the reordering is not stable, and nothing
-downstream depends on the order because the scan moments are plain sums over
-hits.
+- `nside`, `first_ring`, `last_ring`, `first_pixel`, `last_pixel`: resolution and
+  the 1-based ring and pixel range that the buffer covers.
+- `processed_samples`, `stored_samples`: number of samples read, and number kept
+  in that range.
+- `phi`, `theta`, `psi`: angles of the stored samples in radians.
+- `hwp_angle`: HWP angles in radians; empty without a HWP.
+- `pixel_offsets`: the samples of pixel `p` are at
+  `pixel_offsets[k]:pixel_offsets[k + 1] - 1` with `k = p - first_pixel + 1`. Their
+  order within a pixel is arbitrary.
 """
 struct RingScanBuffer
     nside::Int
@@ -55,8 +50,7 @@ end
 """
     ring_scan_buffer_bytes(buffer)
 
-Bytes held by the retained pointing arrays and the pixel offsets. Julia object
-headers and any transient ingestion chunk are not counted.
+Host memory of the arrays in a [`RingScanBuffer`](@ref), in bytes.
 """
 function ring_scan_buffer_bytes(buffer::RingScanBuffer)
     return sizeof(buffer.phi) +
@@ -68,7 +62,7 @@ end
 """
     ring_hit_count(buffer, ring)
 
-Number of retained samples that fall in `ring`.
+Number of samples stored for ring number `ring`, which must lie in the buffer.
 """
 function ring_hit_count(buffer::RingScanBuffer, ring::Integer)
     ring_index = Int(ring)
@@ -161,27 +155,39 @@ function _check_scan_chunk(phi, theta, psi)
 end
 
 """
-    build_ring_scan_buffer(
-        cp, chunks;
-        rings=1:ring_count(cp), capacity_hint=nothing,
-        progress_callback=nothing,
-    ) -> RingScanBuffer
+    build_ring_scan_buffer(cp, phi, theta, psi; hwp_angle=nothing, time_array=nothing,
+                           kwargs...) -> RingScanBuffer
+    build_ring_scan_buffer(cp, chunks; kwargs...) -> RingScanBuffer
 
-Bin a scan into pixel order in one pass.
+Sort pointing samples by HEALPix pixel. The first form takes a scan held in
+memory. The second reads `chunks`, any iterable, one chunk at a time.
 
-`chunks` is an iterable of `(phi, theta, psi)` HWP-free chunks or named
-tuples carrying `hwp_angle` or absolute `time_array` for HWP scans.
-The caller
-decides how the time stream is produced and how large a chunk is; nothing about
-a scan strategy enters here. Samples outside `rings` are counted as processed
-and then discarded.
+- `phi`, `theta`: longitude and colatitude in radians, in the celestial frame of
+  the sky coefficients.
+- `psi`: orientation in radians. At `psi = 0` the +x axis of the beam frame points
+  towards increasing `theta` (South), and `psi` grows towards increasing `phi`
+  (East). See [Orientation angle](@ref).
+- `hwp_angle`: mechanical HWP angle in radians, in the frame of the beam.
+- `time_array`: sample times in seconds, in place of `hwp_angle`. The HWP angle is
+  then `mod(2π * cp.HWP_rpm / 60 * t + hwp_phase_rad, 2π)`, so all chunks must share
+  one time origin.
 
-`capacity_hint` presizes the retained arrays. Without it the arrays grow by
-half each time, which copies roughly three times the final size in total --
-noticeable, though not fatal, for a year of samples.
+With `cp.HWP`, give either `hwp_angle` or `time_array`, not both. `hwp_angle` is
+rejected without a HWP.
 
-`progress_callback` receives a NamedTuple after every chunk with
-`chunk_index`, `processed_samples`, `stored_samples` and `capacity`.
+A chunk is a named tuple `(; phi, theta, psi)`, with `hwp_angle` or `time_array`
+added for a HWP. The plain tuples `(phi, theta, psi)` and
+`(phi, theta, psi, time_array)` are also accepted.
+
+Keywords of both forms:
+
+- `rings=1:ring_count(cp)`: contiguous range of rings to keep. Other samples are
+  counted and dropped.
+- `hwp_phase_rad=0.0`: HWP angle at time zero, used with `time_array`.
+- `progress_callback=nothing`: called after every chunk with a named tuple
+  `(chunk_index, processed_samples, stored_samples, capacity)`.
+- `capacity_hint=nothing`: expected number of stored samples, to avoid regrowing
+  the arrays. The first form sets it to `length(phi)`.
 """
 function build_ring_scan_buffer(
     cp::ConvolutionParams,
@@ -298,11 +304,6 @@ function build_ring_scan_buffer(
     )
 end
 
-"""
-    build_ring_scan_buffer(cp, phi, theta, psi; kwargs...)
-
-Convenience method for a scan that is already in memory as one chunk.
-"""
 function build_ring_scan_buffer(
     cp::ConvolutionParams,
     phi::AbstractVector{<:Real},
@@ -327,13 +328,8 @@ end
 """
     make_ring_angles(cp, geometry, buffer) -> (active, angles)
 
-Read one ring out of a pixel-ordered scan buffer. Returns exactly what the
-time-stream method returns, in the same ascending order, so either can feed
-the ring convolution: `(nothing, Angles[])` for a ring with no hits.
-
-Samples within a pixel come out in the buffer's order rather than in time
-order, which changes nothing downstream but does reorder the floating-point
-sums by a few ulp.
+Take the samples of one ring from a [`RingScanBuffer`](@ref). The result is that of
+the method for pointing arrays, up to the order of the samples within a pixel.
 """
 function make_ring_angles(
     cp::ConvolutionParams,

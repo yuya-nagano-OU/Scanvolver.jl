@@ -1,10 +1,9 @@
 """
     GPUAlm{T}
 
-Sky harmonic coefficients resident on one CUDA device. `values` has layout
-`values[m_index, spin, sky, l_index]`, where spin is ordered `(0,+2,-2)`.
-For each `l`, the valid leading part of the first axis is `m=-l:l`; the
-remaining padded entries are zero.
+Sky coefficients on a GPU, as returned by [`upload_alm_gpu`](@ref). `values` has the axes
+`(m_index, spin, sky, l_index)` with the spin order `(0, +2, -2)`. For each `l`, the first
+`2l + 1` entries of the first axis are `m = -l:l`, and the others are zero.
 """
 struct GPUAlm{T<:_HARMONIC_PRECISIONS}
     values::CuArray{Complex{T},4}
@@ -51,9 +50,8 @@ end
 """
     upload_alm_gpu(prepared_alm; device_id=nothing) -> GPUAlm
 
-Pack ragged, host-resident `PreparedAlm` slices into one contiguous CUDA
-array. The result is independent of the scan ring and can be reused for all
-rings and all `l` tiles on the selected device.
+Copy a [`PreparedAlm`](@ref) to a GPU, by default the current one. The result can be used
+for all rings and multipoles.
 """
 function upload_alm_gpu(
     alm::PreparedAlm{T};

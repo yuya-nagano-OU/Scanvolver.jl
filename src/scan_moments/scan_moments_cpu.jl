@@ -17,12 +17,18 @@ function _check_scan_moment_angles(
 end
 
 """
-    scan_moments_cpu(plan, angles) -> Array{Complex{T},4}
+    scan_moments_cpu(plan, angles; hwp_mode=:constant, demodulate_hwp=false) -> Array
 
-Compute the exact direct-sum scan moments for one pixel on the CPU. The
-result has layout `(scan_weight, beta_mode, q, n)`, where the two scan
-weights are `s=0` and `s=2`, `q=-plan.kappa:plan.kappa`, and
-`n=-plan.nmax:plan.nmax`.
+Scan moments of one pixel, computed on the CPU. `plan` is a [`ScanMomentPlan`](@ref) and
+`angles` the [`Angles`](@ref) of the pixel.
+
+The result has the axes `(scan_weight, beta_mode, q, n)`: the scan weights are 1 and
+`exp(2iψ)`, `beta_mode` numbers the Chebyshev polynomials in `β`, `q` runs over
+`-kappa:kappa` and `n` over `-nmax:nmax`. Every moment is an average over the samples of the pixel.
+
+With a HWP, `hwp_mode` multiplies each sample by the modulation of one beam component
+(`:constant`, `:cos2`, `:sin2`, `:cos4` or `:sin4` of the HWP angle `η`), and
+`demodulate_hwp=true` replaces the second scan weight by `exp(2i(ψ + 2η))`.
 """
 function scan_moments_cpu(
     plan::ScanMomentPlan{T},

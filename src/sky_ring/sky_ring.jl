@@ -185,12 +185,9 @@ function _build_sky_ring_spectrum_kernel!(
 end
 
 """
-    build_sky_ring_gpu(
-        cp, ringd, alm_gpu, phi_pixels, l_first, l_last,
-    )
+    build_sky_ring_gpu(cp, ringd, alm_gpu, phi_pixels, l_first, l_last) -> CuArray
 
-Evaluate one `l` tile of the sky/ringD contraction on an equally spaced
-ascending ring:
+Evaluate the sky on all pixels of one ring for the multipoles `l_first:l_last`:
 
 ```math
 U_{i,(s,M,l),p}=w_s \\sum_m
@@ -198,10 +195,11 @@ d^l_{mM}(\\theta_{ring})a^s_{i,lm}e^{i m \\phi_p},
 \\qquad w_s=(1,1/2,1/2).
 ```
 
-The inverse FFT is performed directly in the final GEMM layout
-`U[sky, (spin,M,l), pixel]`. Spin varies fastest in `(0,+2,-2)` order,
-followed by signed `M`, then `l`. Modes that alias on a short polar ring are
-summed into the same FFT bin exactly; no post-FFT transpose is required.
+`ringd` is from [`ringd_blocks_recursion_gpu!`](@ref) and `alm_gpu` from
+[`upload_alm_gpu`](@ref). `phi_pixels` are the ascending, equally spaced longitudes of the
+complete ring in radians, as in [`RingGeometry`](@ref). The result has the axes
+`(sky, (spin,M,l), pixel)`, with the spin running fastest in the order `(0, +2, -2)`, then
+`M`, then `l`.
 """
 function build_sky_ring_gpu(
     cp::ConvolutionParams,

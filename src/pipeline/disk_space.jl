@@ -68,16 +68,13 @@ end
 """
     pointing_checkpoint_bytes(npix, ndet, nsky, nblocks; verify_hits=true, config_bytes=0)
 
-Estimated on-disk bytes of one combined-map checkpoint (`maps.h5`). `data_bytes`
-is exact for the early-allocated schema: unfiltered chunks are counted whole,
-including partial edge chunks. `metadata_bytes` is a conservative allowance for
-HDF5 metadata, attributes and filesystem rounding:
+Size of the `maps.h5` file of an on-the-fly run with `npix` output pixels, `ndet`
+detectors, `nsky` skies and `nblocks` pixel blocks. `config_bytes` is the length of the
+configuration written as TOML, and `verify_hits` whether the records of the hit check are
+stored.
 
-    1 MiB + 128*chunks + 256*ndet + 192*nblocks + 2*config_bytes
-
-where `config_bytes` is the length of the TOML configuration, which is stored
-inside the provenance attribute and copied by merges. 128 bytes per chunk
-exceeds a half-full version-1 chunk B-tree of rank-3 datasets (about 100 bytes).
+Returns a named tuple with `data_bytes` (exact), `metadata_bytes` (an upper estimate),
+`total_bytes`, `chunks` and `datasets`.
 """
 function pointing_checkpoint_bytes(npix, ndet, nsky, nblocks; verify_hits::Bool=true, config_bytes=0)
     text = _nonnegative_count(config_bytes, "config_bytes")
@@ -110,11 +107,18 @@ pointing_coverage_path(output_dir, detector::Integer) = joinpath(output_dir, "co
                               coverage_block=128, verify_hits=true, config_bytes=0,
                               coverage=true, exists=ispath)
 
-Files one run (`coverage=true`) or merge (`coverage=false`) directory may create.
-An existing checkpoint or coverage file needs no new bytes: resume reuses the
-fully pre-allocated file after read-only validation. The `auxiliary` entry
-(config, summary, worker options and logs: `1 MiB + 2*config_bytes +
-256*nblocks`) is always counted because summaries and logs are rewritten.
+List the files that an on-the-fly run writes to `output_dir`, with their sizes in bytes.
+The result can be passed to [`disk_space_report`](@ref).
+
+- `npix`, `ndet`, `nsky`, `nblocks`, `verify_hits`, `config_bytes`: as in
+  [`pointing_checkpoint_bytes`](@ref).
+- `nsamples`: number of samples of each detector.
+- `coverage=true`: include the `coverage_*.h5` files. Use `false` for a merge, which does
+  not need `nsamples`.
+- `exists`: function that tells whether a path exists.
+
+Each entry has the fields `path`, `role`, `bytes`, `exists` and `required_bytes`. The last
+one is zero for a file that already exists.
 """
 function pointing_disk_requirement(output_dir::AbstractString; npix, ndet, nsky, nblocks, nsamples=Int[],
         coverage_block=128, verify_hits::Bool=true, config_bytes=0, coverage::Bool=true, exists=ispath)
@@ -154,12 +158,13 @@ end
 """
     disk_space_report(files; probe=Scanvolver.default_disk_probe, context="output")
 
-Compare the new bytes of `files` (entries from `pointing_disk_requirement`) with
-free space. Each file's directory is resolved to its nearest existing ancestor,
-which `probe(path)` maps to `(; filesystem, available_bytes)`. Requirements are
-summed per filesystem identity, never across different filesystems. A
-filesystem is sufficient when `required_bytes <= available_bytes`. Nothing is
-created. The result is a NamedTuple; see `InsufficientDiskSpaceError`.
+Compare the space that new files need with the free space, summed per filesystem. `files`
+is a list from [`pointing_disk_requirement`](@ref), `probe(path)` returns
+`(; filesystem, available_bytes)` for an existing directory, and `context` is a label for
+messages. Nothing is created.
+
+Returns a named tuple with `sufficient`, `required_bytes`, `missing_bytes`, `filesystems`
+(the same numbers per filesystem), `files`, `context` and `note`.
 """
 function disk_space_report(files; probe=default_disk_probe, context::AbstractString="output")
     anchors = Dict{String,String}(); observed = Dict{String,Any}()
@@ -199,9 +204,8 @@ end
 """
     InsufficientDiskSpaceError(report)
 
-Raised before any output file or directory is created (or an existing
-checkpoint is opened for writing) when `report` from `disk_space_report` has
-a filesystem whose required bytes exceed its available bytes.
+Thrown when an on-the-fly run or a merge needs more disk space than is free. `report` is
+the [`disk_space_report`](@ref). No file has been created or changed at that point.
 """
 struct InsufficientDiskSpaceError <: Exception
     report::Any

@@ -83,36 +83,34 @@ end
     prepare_blm(cp, blm; input_basis=:teb, precision=Float64, detector_pair=:none)
     prepare_blm(cp, blms; input_basis=:teb, precision=Float64, detector_pair=:none)
 
-Prepare one or more beams for convolution from HEALPix/healpy packed
-non-negative-`n` coefficients. Each input beam is a matrix with shape
-`(3, (lmax+1)(lmax+2)/2)`.
+Prepare the harmonic coefficients of one beam, or of a vector of beams, for a
+convolution without a HWP. Use [`prepare_hwp_blm`](@ref) when `cp.HWP` is true.
 
-With `detector_pair=:qpair` or `:upair`, treat each input as a Q+ beam and
-return `PreparedDetectorPair`. Pass it to `convolve_to_hdf5` to share one
-trajectory and write one combined IQU map per pair. `cp.numofbeam` continues
-to count the supplied Q+ beams. The default `:none` preserves individual
-beam behavior. See `detector_pair_beams` for the physical beam rotations.
+- `blm`: matrix of size `(3, (cp.lmax + 1) * (cp.lmax + 2) ÷ 2)`, packed like the
+  sky coefficients of [`prepare_alm`](@ref) with the beam order `n >= 0` in place
+  of `m`. A vector must hold `cp.numofbeam` matrices. Orders above `cp.bnmax` are
+  ignored.
+- `input_basis`: `:teb` for rows `(T, E, B)`, or `:spin` for rows `(0, +2, -2)`.
+- `precision`: `Float32` or `Float64`, the same as for the sky.
+- `detector_pair`: `:none`, or `:qpair` / `:upair` to treat each input as a Q+
+  beam and add its orthogonal partner. The result is then a
+  [`PreparedDetectorPair`](@ref), and `cp.numofbeam` still counts the supplied Q+
+  beams. See [`detector_pair_beams`](@ref).
 
-With `input_basis=:teb`, the rows are converted to `(0,+2,-2)` using
+The beam is given in its own frame: it points along +z, and its polarization
+direction is measured from +x. [Orientation angle](@ref) describes how this frame
+is placed on the sky. A beam with `b_00 = 1 / sqrt(4π)` in T leaves a uniform sky
+unchanged.
+
+T/E/B rows are converted with
 
 ```math
 b_{+2}=-(b_E+i b_B), \\qquad b_{-2}=-(b_E-i b_B).
 ```
 
-With `input_basis=:spin`, the rows are already `(0,+2,-2)`. The prepared
-coefficient stored at positive `n` is the complex conjugate of the input
-spin coefficient. Negative modes obey
-
-```math
-B_s(l,-n)=(-1)^n B_{-s}(l,n)^*,
-```
-
-where `B` denotes the prepared, conjugated coefficient. The three returned
-blocks are always ordered `(0,+2,-2)`.
-
-Only modes `-calc_nmax(cp,l):calc_nmax(cp,l)` are retained for each `l`.
-The current GPU convolution path supports `HWP=false` only, and this
-preparation function rejects HWP-enabled parameters accordingly.
+Do not conjugate the coefficients beforehand: the result already contains the
+complex conjugation that the convolution needs. Negative orders obey
+`B_s(l,-n) = (-1)^n conj(B_{-s}(l,n))` for the conjugated coefficients `B`.
 """
 function prepare_blm(
     cp::ConvolutionParams,
@@ -202,7 +200,13 @@ function _prepare_blm(
     )
 end
 
-"""Split already-prepared, conjugated beams without conjugating them again."""
+"""
+    beam_batches(blm, batch_size)
+
+Split prepared beams into batches of at most `batch_size` beams. Returns a vector
+of named tuples `(indices, blm)`: the beam numbers of the batch and its prepared
+beams.
+"""
 function beam_batches(blm::PreparedBlm{T}, batch_size::Integer) where {T}
     batch_size > 0 || throw(ArgumentError("beam_batch_size must be positive"))
     return [

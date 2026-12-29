@@ -45,6 +45,56 @@ using times, the phase comes from `HWP_rpm`, absolute time and `hwp_phase_rad`;
 preserve absolute times when splitting a scan into chunks. See
 [Using your own pointings](scan_buffer.md).
 
+## Orientation angle
+
+A beam is described in its own frame, in which it points along +z and a Q+ beam is
+polarized along +x. For a sample at colatitude `θ`, longitude `φ` and orientation `ψ`,
+this frame is rotated onto the sky by `Rz(φ) Ry(θ) Rz(ψ)`. The +x axis of the beam then
+points
+
+| `ψ` | Direction of the beam's +x axis |
+|:---|:---|
+| 0 | South (increasing `θ`) |
+| π/2 | East (increasing `φ`) |
+| π | North |
+
+`ψ` is therefore the polarization angle of the detector in the HEALPix (COSMO)
+convention. The signal of a detector without a HWP is
+
+```math
+S = I + Q\cos 2\psi + U\sin 2\psi ,
+```
+
+and the output maps are Q and U in the same convention. For maps in the IAU convention,
+change the sign of U.
+
+If your pointings use another reference, convert them first. For an angle `χ` measured
+from North towards East, as in the IAU convention, use `psi = π - χ`.
+
+### Orientation of an on-the-fly detector
+
+With [on-the-fly pointing](gpu_pointing.md), Falcons computes `ψ` from the attitude and
+the detector entry. Its value, which is that of litebird_sim, is the angle of the detector
+frame's x axis measured from East towards North. Scanvolver uses the same number as `ψ`,
+so on the sky **the +x axis of the beam lies 90° clockwise from the x axis of the Falcons
+detector frame**, with angles counted counterclockwise in the focal plane, that is,
+right-handed about the pointing direction.
+
+In the focal plane, the x axis of a detector points away from the boresight at
+`orientation_deg = 0`. The +x axis of its beam is at the angle
+
+```text
+focal_phi_deg + orientation_deg - 90°
+```
+
+from the x axis of the focal plane, for the small `focal_theta_deg` of a focal plane.
+
+The maps are consistent with this choice, because the beam and the map solution use the
+same `ψ`. It matters when the beam is not circular, or when a definite polarization
+direction in the focal plane is wanted: choose `orientation_deg` from the expression above
+so that the +x axis of the beam coefficients has the intended direction. For example,
+`orientation_deg = 90` puts it along the outward direction.
+
 ## HWP angle
 
 The mechanical HWP angle is in the beam's focal-plane frame and is distinct

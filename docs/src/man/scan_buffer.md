@@ -60,6 +60,20 @@ four-tuple is interpreted as `(phi, theta, psi, time_array)`. Times must share
 one reference epoch across all chunks. The buffer stores Float64 phases and
 permutes them together with the pointing samples.
 
+The chunks can come from a generator, so that only one of them is in memory at a
+time. With `rings`, only the samples in those rings are kept:
+
+```julia
+# read_month(k) stands for your own function returning the angles and times of month k
+chunks = ((phi=p.phi, theta=p.theta, psi=p.psi, time_array=p.time)
+          for p in (read_month(k) for k in 1:12))
+buffer = build_ring_scan_buffer(cp, chunks; rings=120:135)
+convolve_to_hdf5(cp, buffer, sky, beam; output_path="rings.h5")
+```
+
+`convolve_to_hdf5` processes the rings held by the buffer. Rings that were left
+out cannot be added to it later.
+
 Old HWP-free caches contain neither HWP phases nor original sample times;
 their pixel-sorted array index cannot reconstruct the missing time stream.
 Build a phase-bearing buffer from the original samples for HWP runs. The old
@@ -107,9 +121,3 @@ This calls [`convolve_to_hdf5`](@ref) for one detector and
 writes `individual.h5` and `grouped.h5`, reads every ring back, checks finite
 values, and verifies that the ideal-HWP single and combined maps agree for these
 controlled inputs.
-
-The [tutorial notebook](https://github.com/yuya-nagano-OU/Scanvolver.jl/blob/main/notebook/tutorial.ipynb)
-builds a scan buffer from Falcons pointings in monthly chunks and plots the
-maps; its
-[setup instructions](https://github.com/yuya-nagano-OU/Scanvolver.jl/blob/main/notebook/README.md)
-describe the separate environment.
