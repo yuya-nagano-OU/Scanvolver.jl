@@ -104,6 +104,17 @@ reservation. See [instrument systematics](systematics.md).
 The `[systematics.gain_error]` table sets fractional signal gain errors,
 including common or differential analyzer gains with time variation.
 
+The `[systematics.polarization_angle_error]` table sets a constant error of the
+analyzer angle, `angle_rad`, in radians (default 0). A
+`[detector.polarization_angle_error]` table overrides it for one detector. The
+error rotates only the polarization response of the beam: the pointing, the beam
+shape and the intensity response do not change, and the map is still solved with
+the nominal angle. With `polarization_angle_output = "delta"` in
+`[convolution]`, the maps contain only the change caused by the error; the
+default `"signal"` gives the full signal. See
+[Polarization angle error on the GPU](@ref) for the sign convention and the
+combination with a HWP.
+
 ## Planning, checkpoints and several GPUs
 
 [`plan_pointing_convolution`](@ref) chooses `l_tile`, sky batch, pixel blocks,
