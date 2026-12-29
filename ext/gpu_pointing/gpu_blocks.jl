@@ -11,7 +11,10 @@ struct CoverageTable
     maximum_pixel::Vector{Int32}
     pixel_block_ends::Vector{Int32}
     expected_hits::Vector{Int64}
+    observed_beta_max::Union{Nothing,Float64}
+    measurement_fingerprint::Union{Nothing,String}
 end
+CoverageTable(signature,block_size,low,high,ends,hits)=CoverageTable(signature,block_size,low,high,ends,hits,nothing,nothing)
 CoverageTable(signature,block_size,low,high)=CoverageTable(signature,block_size,low,high,Int32[],Int64[])
 
 function scan_signature(plan,grid,detector)
@@ -34,7 +37,8 @@ end
 @inline GPUPointingGeometry.sample_index(source::SparseBlocks,i)=
     (Int(source.ids[(i-1)÷source.block_size+1])-1)*source.block_size+(i-1)%source.block_size+1
 
-function geometry_blocks(plan,grid,ids::AbstractVector{<:Integer},block_size::Integer;detector::Int=1)
+function geometry_blocks(plan,grid,ids::AbstractVector{<:Integer},block_size::Integer;
+                         detector::Int=1,pointing_error=nothing,beta_limit::Real=Inf,gain_error=nothing,gain_delta::Bool=false)
     scan_signature(plan,grid,detector)
     block_size>0 || throw(ArgumentError("block size must be positive"))
     isempty(ids) && throw(ArgumentError("empty block batch"))
@@ -50,7 +54,7 @@ function geometry_blocks(plan,grid,ids::AbstractVector{<:Integer},block_size::In
     d_ids=out=bad=nothing
     try
         d_ids=CuArray(Int32.(ids))
-        out,bad=GPUPointingGeometry.allocate_geometry(n,plan.host.has_hwp)
+        out,bad=GPUPointingGeometry.allocate_geometry(n,plan.host.has_hwp,gain_error,gain_delta)
         source=SparseBlocks(CUDA.cudaconvert(d_ids),Int(block_size))
         # Exact and analytic interpolation modes borrow the same resident plan.
         # Interpolation anchors are evaluated on device for each sample pair.
@@ -58,11 +62,12 @@ function geometry_blocks(plan,grid,ids::AbstractVector{<:Integer},block_size::In
             GC.@preserve d_ids begin
                 @cuda threads=256 blocks=min(cld(n,256),65535) GPUPointingGeometry.geometry_kernel!(
                     out.pixel,out.psi,out.alpha,out.beta,out.gamma,bad,data,grid.theta,grid.phi,
-                    grid.resolution,source,detector,n,hasproperty(out,:eta) ? out.eta : nothing)
+                    grid.resolution,source,detector,n,hasproperty(out,:eta) ? out.eta : nothing,
+                    pointing_error,Float64(beta_limit),get(out,:gain_mean,nothing),get(out,:gain_diff,nothing),gain_error,gain_delta)
                 CUDA.synchronize()
             end
         end
-        Array(bad)[1]==0 || error("nonfinite generated pointing")
+        GPUPointingGeometry.check_geometry_error(Array(bad)[1], beta_limit)
         return out
     catch
         out===nothing || free_chunk!(out);rethrow()
@@ -105,7 +110,8 @@ function block_hits_kernel!(hits,ends,pixels)
     nothing
 end
 
-function build_coverage(plan,grid,block_size::Integer;detector::Int=1,pixel_blocks=nothing)
+function build_coverage(plan,grid,block_size::Integer;detector::Int=1,pixel_blocks=nothing,
+                        pointing_error=nothing,beta_limit::Real=Inf,measurement_fingerprint=nothing)
     signature=scan_signature(plan,grid,detector)
     0<block_size<=plan.max_chunk_samples || throw(ArgumentError("invalid coverage block size"))
     nblocks=cld(plan.nsamples,block_size)
@@ -119,6 +125,7 @@ function build_coverage(plan,grid,block_size::Integer;detector::Int=1,pixel_bloc
         end
         next_pixel==length(grid.theta)+1 || throw(ArgumentError("verification blocks must cover all pixels"))
     end
+    observed_beta_max=measurement_fingerprint===nothing ? nothing : 0.0
     device_ends=device_hits=nothing
     try
     if !isempty(ends)
@@ -127,10 +134,14 @@ function build_coverage(plan,grid,block_size::Integer;detector::Int=1,pixel_bloc
     stride=(plan.max_chunk_samples÷block_size)*block_size
     for first_sample in 1:stride:plan.nsamples
         range=first_sample:min(first_sample+stride-1,plan.nsamples)
-        chunk=geometry_chunk(plan,grid,range;detector=detector)
+        chunk=geometry_chunk(plan,grid,range;detector,pointing_error,beta_limit,
+            measure_joint_beta=measurement_fingerprint!==nothing)
         nb=cld(length(range),block_size)
         lo=hi=nothing
         try
+            if observed_beta_max!==nothing
+                observed_beta_max=max(observed_beta_max,Float64(maximum(chunk.beta)))
+            end
             lo=CuArray{Int32}(undef,nb);hi=similar(lo)
             @cuda threads=256 blocks=cld(nb,256) coverage_kernel!(lo,hi,chunk.pixel,Int(block_size))
             if device_hits!==nothing
@@ -145,7 +156,7 @@ function build_coverage(plan,grid,block_size::Integer;detector::Int=1,pixel_bloc
     end
     hits=device_hits===nothing ? Int64[] : Array(device_hits)
     isempty(hits) || sum(hits)==plan.nsamples || error("prepass pixel-block hit histogram does not match the observation")
-    return CoverageTable(signature,Int(block_size),lows,highs,ends,hits)
+    return CoverageTable(signature,Int(block_size),lows,highs,ends,hits,observed_beta_max,measurement_fingerprint)
     finally
         CUDA.synchronize()
         device_hits===nothing || CUDA.unsafe_free!(device_hits)

@@ -15,6 +15,12 @@ Other controls include `band_rings`, `coverage_block`, `chunk_capacity`, `l_tile
 `max_pixels`, `device_budget_bytes`, `workspace_limit`, `metadata_budget`,
 `selection`, `detector_order` and `device`. Existing output is never overwritten.
 
+The config's optional `systematics.pointing_error` table and detector-local
+`pointing_error` overrides specify detector-frame dx/dy offsets, Gaussian
+jitter standard deviations (radians), and a reproducible seed. Errors are
+generated on-device for each sample using its stable detector name and
+mission sample counter; the nominal pixels and mapmaking angles are preserved.
+
 Disk space is checked after planning and before the output directory,
 checkpoint or coverage files are created or an existing checkpoint is opened
 for writing. The estimate (`pointing_disk_requirement`) counts only files that
@@ -36,8 +42,13 @@ Choose a bounded execution plan for the on-the-fly GPU path (load Falcons).
 Returns `options`, a keyword NamedTuple usable as
 `convolve_pointing_to_hdf5(config, inputs, output; plan.options...)`, plus a
 memory breakdown and the fixed pixel blocks. Planning reads inputs but writes
-no output and runs no pointing kernels. Scientific precision, kappa and beta
-order remain those in `config`. Candidate selection uses a work-count heuristic,
+no output and runs no pointing kernels. Scientific precision remains that in `config`. Pointing-error runs reserve
+a conservative angle interval and numerical orders; execution measures the
+actual beta maximum in the coverage prepass and selects the final Wigner
+parameters. Integer kappa and beta_order are minima for measured runs;
+`"auto"` selects them from the absolute Wigner-element tolerance
+(`convolution.pointing_wigner_atol`, default 1e-5).
+Candidate selection uses a work-count heuristic,
 not timing measurements or a claim of fastest performance.
 
 Choose `device=0` or `devices=[0,1]` and optionally `device_budget_bytes`.

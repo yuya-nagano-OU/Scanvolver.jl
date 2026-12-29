@@ -60,13 +60,15 @@ function plan_case(cfg,input_dir;device::Int=0,devices=nothing,device_budget_byt
         device_budget_bytes>0 && (budget=min(budget,device_budget_bytes))
         budget>0 || throw(ArgumentError("no positive device budget is available"))
         saved=resume_from===nothing ? nothing : read_checkpoint_plan(isdir(resume_from) ? joinpath(resume_from,"maps.h5") : resume_from)
-        if saved===nothing
+        reference=read_pointing_reference(cfg)
+        layout_checkpoint=saved===nothing ? reference : saved
+        if layout_checkpoint===nothing
             selection=selection===:auto ? :coverage : selection
             group_beams=group_beams===:auto ? true : group_beams
             order=detector_order===nothing ? collect(eachindex(cfg["detector"])) : Int.(collect(detector_order))
             preparation_batch=1
         else
-            recorded=TOML.parse(saved.provenance)["settings"]
+            recorded=TOML.parse(layout_checkpoint.provenance)["settings"]
             selection=Symbol(recorded_option(selection===:auto ? :auto : String(selection),recorded,"selection"))
             group_beams=recorded_option(group_beams,recorded,"group_beams")
             order=detector_order===nothing ? Int.(recorded["detector_order"]) : Int.(collect(detector_order))
@@ -81,13 +83,29 @@ function plan_case(cfg,input_dir;device::Int=0,devices=nothing,device_budget_byt
         selection in (:coverage,:full) || throw(ArgumentError("unknown selector"))
         group_beams isa Bool || throw(ArgumentError("group_beams must be Bool or :auto"))
         problem=prepare_case_problem(cfg,input_dir;sky_batch_size=preparation_batch,group_beams,detector_order=order,
-                                     beam_cache_budget,sky_cache_budget)
-        (;cp,mp,nsky,T,use_hwp,moment_buffers,group_moment_buffers,mode_limit)=problem
-        if saved===nothing
+                                     beam_cache_budget,sky_cache_budget,reference)
+        (;cp,mp,nsky,T,use_hwp,moment_buffers,group_moment_buffers,gain_channels,mode_limit)=problem
+        reserved_cp,reserved_mp=cp,mp
+        science=problem.reference_science
+        if saved!==nothing && science!==nothing
+            saved.committed==0 || saved.science!==nothing ||
+                throw(ArgumentError("committed checkpoint lacks its reference pointing plan"))
+            saved.science===nothing || saved.science==science ||
+                throw(ArgumentError("checkpoint reference pointing plan differs"))
+        end
+        if saved!==nothing && problem.pointing_reservation!==nothing
+            saved.committed==0 || saved.science!==nothing ||
+                throw(ArgumentError("committed checkpoint lacks its measured pointing plan"))
+            if saved.science!==nothing
+                cp,mp,science=SV._restore_pointing_plan(problem.requested_cp,problem.requested_order,
+                    reserved_cp,reserved_mp,problem.pointing_atol,saved.science)
+            end
+        end
+        if layout_checkpoint===nothing
             chosen=choose_execution_parameters(cp,mp,nsky;budget_bytes=budget,
                 nsamples=[obs.n_samples for obs in problem.observations],
-                group_count=length(problem.groups)*(detector_pair_mode(cfg)===:none ? 1 : 2),mode_limit,
-                precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,
+                group_count=length(problem.groups)*(detector_pair_mode(cfg)===:none ? 1 : 2)*max(1,gain_channels),mode_limit,
+                precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,gain_channels,
                 l_tile,max_l_tile,sky_batch_size,max_sky_batch_size,chunk_capacity,max_chunk_capacity,
                 band_rings,max_band_rings,coverage_block,workspace_limit,max_workspace_limit,max_pixels,selection,plan_cache_budget)
             work=chosen.work;batch=chosen.sky_batch_size;tile=chosen.l_tile;chunk=chosen.chunk_capacity
@@ -98,16 +116,17 @@ function plan_case(cfg,input_dir;device::Int=0,devices=nothing,device_budget_byt
                 "candidate_values"=>Dict(String(k)=>v for (k,v) in pairs(chosen.candidate_values)))
         else
             batch=problem.batch_size;tile=l_tile;chunk=chunk_capacity;coverage=coverage_block;workspace=workspace_limit
-            work=restore_pixel_blocks(cp,mp,saved.blocks,tile;budget_bytes=budget,chunk_capacity=chunk,
-                workspace_limit=workspace,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true,plan_cache_budget)
+            work=restore_pixel_blocks(cp,mp,layout_checkpoint.blocks,tile;budget_bytes=budget,chunk_capacity=chunk,
+                workspace_limit=workspace,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,gain_channels,verify_hits=true,plan_cache_budget)
             work.max_pixels<=max_pixels || throw(ArgumentError("saved blocks exceed max_pixels; an existing run cannot be repartitioned"))
             bands=band_rings===:auto ? maximum(b.last_ring-b.first_ring+1 for b in work.blocks) : GPUWorkPlanning.positive_integer(band_rings,"band_rings")
             estimate=payload_estimate(cp,mp,work.max_pixels;chunk_capacity=chunk,l_tile=tile,workspace_limit=workspace,
-                precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true,plan_cache_budget)
-            policy="saved-execution-parameters-v1";search=Dict{String,Any}("feasible_candidates"=>0)
+                precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,gain_channels,verify_hits=true,plan_cache_budget)
+            policy=saved===nothing ? "reference-pointing-plan-v1" : "saved-execution-parameters-v1";search=Dict{String,Any}("feasible_candidates"=>0)
         end
         settings=pointing_fingerprint_settings(;selection,coverage_block=coverage,chunk_capacity=chunk,l_tile=tile,
-            batch_size=batch,detector_order=order,workspace_limit=workspace,group_beams,T,group_moment_buffers)
+            batch_size=batch,detector_order=order,workspace_limit=workspace,group_beams,T,group_moment_buffers,
+            pointing_reservation=problem.pointing_reservation,reference_science=problem.reference_science)
         fingerprint,provenance=run_fingerprint(cfg,input_dir,work.blocks,settings)
         saved===nothing || saved.fingerprint==fingerprint || throw(ArgumentError("resume input, config, source or execution parameters do not match"))
         layout=Dict{String,Any}("schema"=>"Scanvolver.pointing_execution_plan.v1","run_fingerprint"=>fingerprint,
@@ -125,6 +144,20 @@ function plan_case(cfg,input_dir;device::Int=0,devices=nothing,device_budget_byt
             "detector_pair"=>String(detector_pair_mode(cfg)),
             "library_reserve_bytes"=>512<<20,"timing_measurements_used"=>false)
         resume_dir=saved===nothing ? nothing : isdir(resume_from) ? resume_from : dirname(resume_from)
+        metadata["beta_max"]=Float64(mp.beta_max)
+        metadata["kappa"]=mp.kappa
+        metadata["beta_order"]=mp.beta_order
+        if problem.pointing_error_max>0
+            metadata["pointing_error_bound_rad"]=problem.pointing_error_max
+            metadata["pointing_error"]=SV._pointing_error_run_metadata(cfg,problem.pointing_errors,problem.pointing_error_max)
+            problem.pointing_reservation===nothing ||
+                (metadata["pointing_reservation"]=problem.pointing_reservation)
+        end
+        science===nothing || (metadata["pointing_science"]=science)
+        gain_metadata=SV._gain_run_metadata(cfg,problem.gain_errors)
+        gain_metadata===nothing || (metadata["gain_error"]=gain_metadata)
+        angle_metadata=SV._polarization_angle_run_metadata(cfg,problem.polarization_angles)
+        angle_metadata===nothing || (metadata["polarization_angle_error"]=angle_metadata)
         disk_space=planned_disk_space(disk_layout(cfg,nsky,length(work.blocks),problem.observations,coverage),
                                       ids,devices!==nothing && length(ids)>1,resume_dir)
         metadata["disk_space_required_bytes"]=disk_space.required_bytes

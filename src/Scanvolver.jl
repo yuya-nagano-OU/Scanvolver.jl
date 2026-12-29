@@ -2,6 +2,7 @@ module Scanvolver
 
 using CUDA
 using Dates: now, UTC
+using SHA: sha256
 using HDF5: HDF5, h5open, attributes, create_group, create_dataset
 using Healpix: Resolution, pix2angRing, ang2pixRing, getringinfo,
     numOfRings, max_pixrad
@@ -34,6 +35,10 @@ include("sky_ring/active_pixels.jl")
 include("convolution/spin_reduction.jl")
 include("geometry/ring_geometry.jl")
 include("systematics/pointing_error.jl")
+include("systematics/pointing_jitter.jl")
+include("systematics/gain_error.jl")
+include("systematics/polarization_angle_error.jl")
+include("systematics/pointing_plan.jl")
 include("geometry/scan_buffer.jl")
 include("convolution/memory_model.jl")
 include("convolution/contraction.jl")

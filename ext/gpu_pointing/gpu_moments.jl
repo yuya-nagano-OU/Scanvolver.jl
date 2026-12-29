@@ -73,7 +73,7 @@ function offsets_kernel!(offsets,cursor,counts)
     return nothing
 end
 
-function pack_kernel!(alpha,beta,gamma,psi,modulation,cursor,pixels,a,b,g,s,eta,mode,demodulate,first_pixel)
+function pack_kernel!(alpha,beta,gamma,psi,modulation,cursor,pixels,a,b,g,s,eta,mode,demodulate,first_pixel,signal_gain)
     i=(blockIdx().x-1)*blockDim().x+threadIdx().x
     stride=gridDim().x*blockDim().x
     while i<=length(pixels)
@@ -83,8 +83,9 @@ function pack_kernel!(alpha,beta,gamma,psi,modulation,cursor,pixels,a,b,g,s,eta,
             alpha[dest]=a[i];beta[dest]=b[i];gamma[dest]=g[i]
             psi[dest]=s[i]+(eta===nothing ? 0.0 : demodulate ? 2eta[i] : 0.0)
             if modulation!==nothing
-                x=eta[i]
-                modulation[dest]=mode==1 ? 1.0 : mode==2 ? cos(2x) : mode==3 ? sin(2x) : mode==4 ? cos(4x) : sin(4x)
+                x=eta===nothing ? 0.0 : eta[i]
+                factor=mode==1 ? 1.0 : mode==2 ? cos(2x) : mode==3 ? sin(2x) : mode==4 ? cos(4x) : sin(4x)
+                modulation[dest]=factor*(signal_gain===nothing ? 1.0 : signal_gain[i])
             end
         end
         i+=stride
@@ -155,7 +156,7 @@ function workspace_bytes(plan::ScanMomentPlan{T},max_hits,p) where T
 end
 
 "Accumulate one device-resident geometry chunk into raw sums of one detector."
-function add_chunk!(state::RawMomentState{T},chunk;method=:auto,workspace_limit=512<<20) where T
+function add_chunk!(state::RawMomentState{T},chunk;method=:auto,workspace_limit=512<<20,signal_gain=nothing) where T
     state.closed && throw(ArgumentError("moment state is closed"))
     CUDA.device()==state.device || throw(ArgumentError("wrong CUDA device"))
     method in (:auto,:gemm,:direct) || throw(ArgumentError("unknown moment method"))
@@ -165,6 +166,7 @@ function add_chunk!(state::RawMomentState{T},chunk;method=:auto,workspace_limit=
         all(isfinite,eta) || throw(ArgumentError("HWP angles must be finite"))
     end
     n=length(chunk.pixel);p=length(state.pixels)
+    signal_gain===nothing || length(signal_gain)==n || throw(DimensionMismatch("gain samples differ"))
     0<n<typemax(Int32) || throw(ArgumentError("chunk size outside Int32 range"))
     all(length(v)==n for v in values(chunk)) || throw(DimensionMismatch("geometry arrays differ"))
     owned=CuArray[]
@@ -178,9 +180,9 @@ function add_chunk!(state::RawMomentState{T},chunk;method=:auto,workspace_limit=
         selected=Int(sum(counts))
         alpha=allocate(CuArray{T}(undef,selected));beta=allocate(CuArray{T}(undef,selected))
         gamma=allocate(CuArray{T}(undef,selected));psi=allocate(CuArray{Float64}(undef,selected))
-        modulation=state.hwp_mode==1 ? nothing : allocate(CuArray{T}(undef,selected))
+        modulation=state.hwp_mode==1 && signal_gain===nothing ? nothing : allocate(CuArray{T}(undef,selected))
         @cuda threads=256 blocks=min(cld(n,256),65535) pack_kernel!(alpha,beta,gamma,psi,modulation,cursor,
-            chunk.pixel,chunk.alpha,chunk.beta,chunk.gamma,chunk.psi,eta,state.hwp_mode,state.demodulate_hwp,first(state.pixels))
+            chunk.pixel,chunk.alpha,chunk.beta,chunk.gamma,chunk.psi,eta,state.hwp_mode,state.demodulate_hwp,first(state.pixels),signal_gain)
         plan=state.plan;q=2plan.kappa+1;nc=2plan.nmax+1;r=plan.beta_order
         required=workspace_bytes(plan,max_hits,p)
         chosen=method==:auto ? (required<=workspace_limit ? :gemm : :direct) : method

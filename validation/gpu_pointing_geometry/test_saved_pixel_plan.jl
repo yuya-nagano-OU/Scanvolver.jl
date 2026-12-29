@@ -47,6 +47,7 @@ end
         attrs["schema"]="Scanvolver.pointing_combined_hdf5.v1"
         attrs["provenance_toml"]=provenance;attrs["run_fingerprint"]=bytes2hex(sha256(provenance))
         f["pixel_blocks"]=permutedims(reduce(hcat,blocks))
+        f["block_completed"]=zeros(UInt8,length(blocks))
     end
     before=bytes2hex(sha256(read(path)));saved=read_checkpoint_plan(path)
     @test saved.l_tile==4
