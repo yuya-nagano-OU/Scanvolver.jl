@@ -210,6 +210,7 @@ end
                 @test read(attributes(file)["batch_size_setting"]) == "auto"
                 @test read(attributes(file)["memory_fraction_setting"]) == "auto"
                 @test read(attributes(file)["max_l_tile_setting"]) == "auto"
+                @test read(attributes(file)["moment_method"]) == "direct"
                 @test read(attributes(file)["max_l_tile"]) == min(cp.lstop - cp.lstart + 1, 8)
                 @test all(==(0), read(file["rings/tile_retries"]))
                 @test all(read(file["rings/tile_count"])[read(file["rings/active_pixels"]) .> 0] .==
@@ -433,6 +434,7 @@ end
             @test read(attributes(file)["polarization_convention"]) == "x2=Q+iU"
             @test read(attributes(file)["input_numofbeam"]) == 4
             @test read(attributes(file)["numofdetector_groups"]) == 1
+            @test read(attributes(file)["moment_method"]) == "direct"
             @test size(file["map"]) == (cp.resol.numOfPixels, 3, 1, 1)
             @test read(file["rings/completed"])[2] == 1
             @test read(file["detector_labels"]) == ["Qp", "Qm", "Up", "Um"]

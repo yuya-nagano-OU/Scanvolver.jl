@@ -124,7 +124,7 @@ subset = read_ring_hdf5(path, 1; skies=1:1, beams=1:2)
   IDs follow the order of the prepared inputs.
 - The compute precision is that of the prepared inputs, and `map_precision`
   defaults to it. Other defaults: `rcond=1e-2`, `unseen=NaN`,
-  `moment_method=:gemm`.
+  `moment_method=:direct`.
 - Pixels without hits, rings that were not requested, and pixels whose scan
   does not cover enough polarization angles (see `ring_stokes`) are `unseen`.
 - With `HWP=true`, use `prepare_hwp_blm` and a buffer carrying HWP angles;
@@ -149,7 +149,7 @@ need to tune the tile width by hand.
 | `max_l_tile` | `:auto` | Upper limit on the automatically selected tile width. `:auto` is 8: wider tiles measured no faster (see below). |
 | `spin_reduction` | `:auto` | Use independent real Stokes sky modes when the exact reality conditions hold. `:on` requires them; `:off` selects the full-complex path. See [spin reduction](spin_reduction.md). |
 | `memory_fraction` | `:auto` | `:auto` counts the cuFFT workspace of each ring in the tile size and uses 95% of the available GPU memory. A number in `(0, 1]` is the fraction the explicit tile buffers may take, with the cuFFT workspace left to the remainder. |
-| `moment_method` | `:gemm` | GPU scan-moment implementation. The production default is `:gemm`; `:direct` is also available. |
+| `moment_method` | `:direct` | GPU scan-moment implementation. `:direct` needs no workspace. `:gemm` pads every pixel to the ring's largest hit count: on a three-year LiteBIRD-like scan (Float32, κ=20, `bnmax=150`) it was 2–3x faster for the moments and about 1.3x over the whole run, with 24–43 GB of workspace on 1024-pixel rings. It falls back to `:direct`, with a warning, when that workspace exceeds the memory budget or the kernels' Int32 indexing. |
 | `map_precision` | input precision | Element type of the output map, either `Float32` or `Float64`. Compute precision comes from the prepared inputs. |
 | `rcond` | `1e-2` | Relative conditioning threshold for the per-pixel `(I,Q,U)` solve. Insufficiently constrained pixels become `unseen`. |
 | `unseen` | `NaN` | Value written for unobserved or insufficiently constrained pixels. It must be finite or `NaN`, not infinity. |

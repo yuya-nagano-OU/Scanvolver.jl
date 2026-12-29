@@ -214,7 +214,7 @@ function convolve_detector_groups_to_hdf5(
     detector_weights=ones(length(detector_offsets)),
     devices=[0], rings=buffer.first_ring:buffer.last_ring,
     beta_order::Integer=8, l_tile=:auto, max_l_tile=:auto,
-    memory_fraction=:auto, moment_method::Symbol=:gemm,
+    memory_fraction=:auto, moment_method::Symbol=:direct,
     map_precision::Type=T, rcond::Real=1e-2, unseen::Real=NaN,
     reclaim_interval::Integer=16, spin_reduction::Symbol=:auto,
     pointing_error::_BufferedPointingError=nothing,

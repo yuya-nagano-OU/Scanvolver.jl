@@ -474,7 +474,7 @@ Numerical settings and GPU use:
   its upper limit.
 - `memory_fraction=:auto`: share of the free GPU memory that the multipole tiles
   may use, in `(0, 1]`.
-- `moment_method=:gemm`: `:gemm` or `:direct`; see [`scan_moments_gpu`](@ref).
+- `moment_method=:direct`: `:direct` or `:gemm`; see [`scan_moments_gpu`](@ref).
 - `reclaim_interval=16`: number of rings after which each GPU returns cached memory;
   0 disables this.
 - `spin_reduction=:auto`: use the smaller representation of the sky when the coefficients
@@ -504,7 +504,7 @@ function convolve_to_hdf5(cp::ConvolutionParams, buffer::RingScanBuffer,
                          output_path::AbstractString, beam_batch_size=:auto,
                          devices=[0], rings=buffer.first_ring:buffer.last_ring,
                          beta_order::Integer=8, l_tile=:auto, max_l_tile=:auto,
-                         memory_fraction=:auto, moment_method::Symbol=:gemm,
+                         memory_fraction=:auto, moment_method::Symbol=:direct,
                          map_precision::Type=T, rcond::Real=1e-2, unseen::Real=NaN,
                          reclaim_interval::Integer=16, spin_reduction::Symbol=:auto,
                          pointing_error::_BufferedPointingError=nothing,
