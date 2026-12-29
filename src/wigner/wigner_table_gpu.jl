@@ -1,9 +1,12 @@
 """
-Packed Chebyshev coefficients of `d^l_{Mn}(beta)`.
+    WignerChebyshevTable{T}
 
-`coefficients[r, pair, l_index]` multiplies
-`T_{r-1}(x(beta))`. Pair metadata contains only signed `(M, n)` pairs
-satisfying `abs(M - n) <= kappa`.
+Chebyshev coefficients of the Wigner functions `d^l_{Mn}(β)` on `0 <= β <= beta_max`, as
+returned by [`build_wigner_chebyshev_table_cpu`](@ref).
+
+`coefficients[r, pair, l_index]` multiplies the Chebyshev polynomial `T_{r-1}(x)` with
+`x = 2β / beta_max - 1`. The orders of a pair are `pair_M[pair]` and `pair_n[pair]`, with
+`abs(M - n) <= kappa`, and `l = lstart + l_index - 1`.
 """
 struct WignerChebyshevTable{T<:_CHEBYSHEV_PRECISIONS}
     lstart::Int
@@ -105,8 +108,7 @@ end
 """
     upload_wigner_table_gpu(table; device_id=nothing)
 
-Upload a host `WignerChebyshevTable` and construct its dense signed
-`(M, n)` pair lookup on the selected GPU.
+Copy a [`WignerChebyshevTable`](@ref) to a GPU, by default the current one.
 """
 function upload_wigner_table_gpu(
     table::WignerChebyshevTable{T};

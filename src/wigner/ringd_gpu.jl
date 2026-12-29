@@ -324,14 +324,9 @@ end
 """
     RingDContext{T}
 
-The reusable half of the ringD computation: the seed plan and the output
-buffer.
-
-Both are expensive to build. The seed plan is one entry per `(m, M)` pair,
-which is about 627k pairs at lmax 1200 and Mmax 130, each assembled on the host
-and uploaded; the buffer is 5.6 GB at that size in Float32. Neither depends on
-the ring, only on `lstart`, `lstop`, `Mmax` and the precision, so a full sphere
-builds them once and `ringd_blocks_recursion_gpu!` refills the buffer per ring.
+Work arrays on a GPU for the Wigner functions at the colatitude of a ring, created by
+[`ringd_context`](@ref) and used by [`ringd_blocks_recursion_gpu!`](@ref). One context
+serves all rings.
 """
 struct RingDContext{T<:_GPU_RECURSION_PRECISIONS}
     plan::_RingRecursionGPUPlan{T}
@@ -355,13 +350,9 @@ end
 """
     ringd_context(cp; precision=Float64, device_id=nothing) -> RingDContext
 
-Allocate the seed plan and the ringD buffer once for a whole sphere. Release it
-with `free_ringd_context!`.
-
-`precision` selects the output storage (`ComplexF32` or `ComplexF64`). The ring
-angle, trigonometric functions, seed and recurrence are evaluated on the GPU in
-Float64 for either storage type. Float32 storage is rounded only on output and
-does not require an additional Float64 ringD buffer.
+Allocate the work arrays for [`ringd_blocks_recursion_gpu!`](@ref) on a GPU, by default the
+current one. `precision` (`Float32` or `Float64`) is that of the stored values; they are
+always computed in Float64. Release the context with [`free_ringd_context!`](@ref).
 """
 function ringd_context(
     cp;
@@ -408,7 +399,7 @@ end
 """
     free_ringd_context!(context)
 
-Release the seed plan and the ringD buffer.
+Release the GPU memory of a [`RingDContext`](@ref).
 """
 function free_ringd_context!(context::RingDContext)
     CUDA.unsafe_free!(context.ringd)
@@ -432,9 +423,9 @@ end
 """
     ringd_blocks_recursion_gpu!(context, cp, beta) -> CuArray
 
-Refill a `RingDContext` for one ring colatitude and return its buffer. The
-buffer is owned by the context, so it must not be freed by the caller and its
-contents are replaced by the next call.
+Compute the Wigner functions `d^l_{mM}` at the colatitude `beta` (radians) of a ring. The
+returned array belongs to `context`: do not release it, and expect the next call to
+overwrite it.
 """
 function ringd_blocks_recursion_gpu!(
     context::RingDContext{T},

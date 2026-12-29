@@ -5,8 +5,9 @@
 The documentation build (`julia --project=docs docs/make.jl`) runs on a CPU.
 It builds the HTML site, checks exported docstring coverage and internal
 documentation links, and executes the `jldoctest` examples in
-[Getting started](getting_started.md). Those examples prepare nonzero sky/beam
-inputs and phase-bearing scan buffers for one and two detectors without calling
+[Getting started](getting_started.md) and
+[Using your own pointings](man/scan_buffer.md). Those examples write the
+on-the-fly input files and prepare phase-bearing scan buffers without calling
 GPU convolution. GitHub Actions runs it for every pull request and every push
 to `main` (see [Contributing to the docs](contributing.md)); it can also be run
 locally.
@@ -14,16 +15,22 @@ locally.
 A successful CPU documentation build confirms those steps. It does not
 establish that a GPU convolution example ran.
 
-## GPU example
+## GPU examples
 
-On a CUDA machine, use the same documentation environment and example source:
+On a CUDA machine, use the same documentation environment and example sources:
 
 ```sh
 julia --project=docs -e 'using Pkg; Pkg.instantiate()'
-julia --project=docs docs/examples/hwp_workflow.jl /tmp/scanvolver-docs-gpu-check
+julia --project=docs docs/examples/on_the_fly.jl /tmp/scanvolver-docs-gpu-check
+julia --project=docs docs/examples/hwp_workflow.jl /tmp/scanvolver-docs-buffer-check
 ```
 
-The script checks finite I/Q/U values on every ring, HDF5 readback and agreement
+`on_the_fly.jl` runs the example of [Getting started](getting_started.md) and
+checks that the run is complete and that every pixel is solved. On one RTX A6000
+(Julia 1.12.6, CUDA.jl 6.5.1) it took 56 s including compilation. Its map agreed to 2e-13 with [`convolve_to_hdf5`](@ref) run on a
+scan buffer of the same Falcons pointings.
+
+`hwp_workflow.jl` checks finite I/Q/U values on every ring, HDF5 readback and agreement
 between the ideal-HWP single-detector result and the co-pointed orthogonal
 pair's joint result for its controlled, pixel-centred scan. This is a small
 workflow smoke check, rather than a test of every Mueller response or a full
@@ -39,10 +46,10 @@ analyzer beams, for Q and U pairs, Float32/Float64 and every common HWP
 response type; `test_detector_pair_parallel.jl` compares one GPU with two GPU
 workers plus merge and ordinary resume.
 
-GPU ringD recurrences are evaluated in Float64 for both precisions; the
-repository note `docs/ringd_precision.md` records the polar accuracy
-regression and its independent review. `docs/status.md` lists the review
-outcome of every change and what has not been scientifically evaluated.
+GPU ringD recurrences are evaluated in Float64 for both precisions, and
+`test/test_ringd_precision.jl` checks their accuracy near the poles.
+[Float32 or Float64](man/precision.md) summarizes the measured accuracy of
+both precisions and what has not been evaluated.
 
 ## Package tests and science comparisons
 

@@ -122,20 +122,18 @@ function _build_effective_kernel_kernel!(
 end
 
 """
-    build_effective_kernel_gpu(table, moments, l_first, l_last)
+    build_effective_kernel_gpu(table, moments, l_first, l_last) -> CuArray
 
-Build the beam-independent compact effective kernel for one resident `l`
-tile:
+Combine the Wigner table with the scan moments for the multipoles `l_first:l_last`:
 
 ```math
 K_{w,p,M,\\delta,l}=\\sum_r
 c^l_{M,M-\\delta,r}H_{w,r,\\delta,M-\\delta}(p).
 ```
 
-The returned `CuArray` has layout
-`K[delta, pixel, (M,l), scan_weight]`. `delta=M-n` contains only
-`2*table.kappa+1` modes. The kernel can be reused with multiple prepared
-beam sets before being released.
+`table` is from [`upload_wigner_table_gpu`](@ref) and `moments` from
+[`scan_moments_gpu`](@ref). The result has the axes `(δ, pixel, (M,l), scan_weight)` with
+`δ = M - n` in `-kappa:kappa`. It does not depend on the beam.
 """
 function build_effective_kernel_gpu(
     table::_CuWignerChebyshevTable{T},
@@ -359,26 +357,17 @@ function _pack_effective_beam_output_kernel!(
 end
 
 """
-    apply_beams_gemm_gpu(
-        table, effective_kernel, blm, l_first, l_last,
-    )
+    apply_beams_gemm_gpu(table, effective_kernel, blm, l_first, l_last) -> CuArray
 
-Apply every beam and beam-spin column in `blm` to a compact effective
-kernel. For each `(scan_weight,M,l)` batch this evaluates
+Apply the prepared beams `blm` to a kernel from [`build_effective_kernel_gpu`](@ref) with
+the same `table` and multipoles. The result has the axes
+`((spin,M,l), beam, pixel, scan_weight)`. In the first axis the spin runs fastest in the
+order `(0, +2, -2)`, then `M`, then `l`.
 
-`(3*beam, 2*kappa+1) * (2*kappa+1, pixel)`
-
-with a non-conjugating strided batched GEMM. `PreparedBlm` already contains
-the conjugation required by the convolution convention.
-
-The returned layout is
-`E[(spin,M,l), beam, pixel, scan_weight]`. Within the first axis spin varies
-fastest in the order `(0,+2,-2)`, followed by signed `M`, then `l`.
-
-With `spin_reduction=true`, return real coefficients folded against the
-independent real sky modes, with layout `(term,2*beam,pixel,scan_weight)`.
-The two beam channels are real/imaginary output components; both helicities
-and both scan weights are retained in this folding.
+With `spin_reduction=true`, the result is real and has the axes
+`(term, 2 * beam, pixel, scan_weight)`, where the two entries per beam are the real and the
+imaginary part. It fits the sky tile of a `GPUAlm` uploaded with `spin_reduction=true`; see
+[Real Stokes spin reduction](@ref).
 """
 function apply_beams_gemm_gpu(
     table::_CuWignerChebyshevTable{T},

@@ -7,15 +7,19 @@ const _HWPHarmonicTable = NamedTuple{(:amplitude, :phase),Tuple{Matrix{Float64},
 const _HWPFourierTable = NamedTuple{(:mueller_0f, :mueller_2f, :mueller_4f),
                                     Tuple{Matrix{Float64},_HWPHarmonicTable,_HWPHarmonicTable}}
 
-"""Five real Fourier beams of an HWP Mueller response (V=0 inputs).
+"""
+    PreparedHWPBlm{T}
 
-The input beam cutoff `bnmax` is kept separate from `effective_bnmax`.
-Each component is already conjugated, just like `PreparedBlm`. HWP angles
-are measured in the same focal-plane frame as the supplied beam coefficients.
+Beam coefficients behind a rotating HWP, as returned by [`prepare_hwp_blm`](@ref).
 
-Exactly one of `mueller` (a 4x4 HWP-frame matrix rotated by the HWP angle) and
-`mueller_fourier` (the 0f, 2f and 4f focal-plane tables) is set; the other is
-`nothing`. They record the input of `prepare_hwp_blm`.
+`components[j]` holds the effective beams that are multiplied by the modulation
+`modes[j]`, one of `:constant`, `:cos2`, `:sin2`, `:cos4` and `:sin4` of the HWP
+angle. They are conjugated like those of [`PreparedBlm`](@ref). `bnmax` is the
+cutoff of the input beams, and `effective_bnmax = min(bnmax + 4, lmax)` that of
+the effective beams.
+
+`mueller` or `mueller_fourier` records the input response; the other one is
+`nothing`.
 """
 struct PreparedHWPBlm{T<:_HARMONIC_PRECISIONS}
     components::Vector{PreparedBlm{T}}
@@ -105,46 +109,34 @@ function _fourier_channels(mueller_0f, mueller_2f, mueller_4f)
 end
 
 """
-    prepare_hwp_blm(cp, blms; mueller=diag(1,1,-1,-1), input_basis=:teb,
-                    precision=Float64, lowell_hwp=:shifted)
+    prepare_hwp_blm(cp, blms; mueller=diag(1,1,-1,-1), kwargs...) -> PreparedHWPBlm
     prepare_hwp_blm(cp, blms; mueller_0f, mueller_2f=nothing, mueller_4f=nothing,
-                    input_basis=:teb, precision=Float64, lowell_hwp=:shifted)
+                    kwargs...) -> PreparedHWPBlm
 
-Prepare an HWP Mueller element in front of asymmetric detector beams.
-Inputs are TEB (or spin 0,+2,-2); sky V and beam V are zero. Matrices are real
-4x4 in IQUV order, rows output and columns input; their V row and column do
-not contribute. This implements the shifted-beam narrow-beam, fundamental
-spatial Mueller-mode approximation also used by LBS/SBM.
+Prepare beams behind a rotating HWP. Requires `cp.HWP`. The beams, `input_basis`,
+`precision` and `detector_pair` are as in [`prepare_blm`](@ref); a single matrix is
+also accepted. Sky V and beam V are zero.
 
-The response can be given in one of two forms:
+The HWP response is given in one of two forms. All matrices are real 4×4 in IQUV
+order, with rows as output and columns as input. Their V row and column do not
+contribute.
 
-- `mueller`: a fixed HWP-frame matrix M, rotated by the HWP angle η as
-  R(-η) M R(η). This is the default, with the ideal HWP.
-- `mueller_0f`, `mueller_2f`, `mueller_4f`: the focal-plane response in the
-  form of Patanchon et al. (2023), Table 1,
-  `M(η) = M0f + Σ_{n=2,4} A_n .* cos.(n*η .+ φ_n)`, element by element.
-  `mueller_0f` is the signed constant matrix; `mueller_2f` and `mueller_4f`
-  are `(amplitude=A_n, phase=φ_n)` with phases in radians, and an omitted
-  harmonic is zero. This response already contains the HWP rotation; no
-  further rotation is applied. η is the mechanical HWP angle relative to the
-  focal plane (the paper's ρ-ψ), and the beam coefficients use the same frame.
+- `mueller`: the fixed Mueller matrix `M` in the frame of the HWP. The response is
+  `R(-η) M R(η)`. The default is the ideal HWP.
+- `mueller_0f`, `mueller_2f`, `mueller_4f`: the response in the frame of the focal
+  plane, in the form of Patanchon et al. (2023), Table 1. Element by element,
+  `M(η) = M0f + A2 .* cos.(2η .+ φ2) + A4 .* cos.(4η .+ φ4)`. `mueller_0f` is the
+  signed constant matrix. The other two are `(amplitude=A, phase=φ)` with phases in
+  radians, and an omitted one is zero. No further rotation is applied.
 
-In the normalized complex basis, the response is C(η)=Σ_j Γ_j f_j(η) with
-f=(1, cos2η, sin2η, cos4η, sin4η) and Γ_j=T*M_j*T†. An entry Γ_j[X,Y] moves
-the beam order by t=sigma[X]-sigma[Y], sigma=(0,2,-2), whatever its HWP
-harmonic. Its conjugated effective beam at Wigner order n is
-(scale[X]/scale[Y])*Γ_j[X,Y]*conj(b[X,n-t]), so no second conjugation is
-applied to the prepared physical beam. For a rotated fixed matrix the HWP
-harmonic equals t. Only exactly zero components are omitted; weak 2f terms
-are retained.
+`η` is the mechanical HWP angle in radians, in the frame of the beam coefficients
+(`ρ - ψ` in the paper).
 
-With `lowell_hwp=:full_sum`, retain the beam multipole sum for the scalar
-I-input ell=0,1 terms proportional to the M_QI and M_UI entries of every
-channel. The Mueller matrix is uniform in beam-centred Ludwig-3 coordinates.
-The sum uses polarized input beam multipoles 2:lmax (even when lstop<lmax),
-truncated at bnmax. All other terms retain the shifted-beam approximation.
-The default `:shifted` preserves the original results, and spin-2 ell<2
-stays zero.
+`lowell_hwp` selects the treatment of the intensity response at `l = 0, 1`:
+`:shifted` (default) uses the same narrow-beam approximation as the other terms,
+and `:full_sum` keeps the sum over the beam multipoles for the terms proportional
+to `M_QI` and `M_UI`. See [Rotating HWP / Mueller convolution](@ref) for the model
+and its approximations.
 """
 function prepare_hwp_blm(cp::ConvolutionParams, blms::AbstractVector;
                          mueller=nothing, mueller_0f=nothing,

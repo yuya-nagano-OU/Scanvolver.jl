@@ -1,28 +1,24 @@
 """
-    ring_memory_bytes(
-        cp, ring_pixel_count, active_count, l_tile;
-        precision=Float64, complete_ring=false, spin_reduction=false,
-    ) -> NamedTuple
+    ring_memory_bytes(cp, ring_pixel_count, active_count, l_tile;
+                      precision=Float64, complete_ring=false,
+                      spin_reduction=false) -> NamedTuple
 
-Device bytes that one ring of the convolution needs, split into the parts
-that live for the whole ring and the parts that live for one `l` tile.
+GPU memory in bytes for one ring of `ring_pixel_count` pixels, `active_count` of them hit,
+with `l_tile` multipoles processed together. Set `complete_ring=true` when every pixel is
+hit.
 
-Fields: `ringd_plan`, `ringd`, `accumulated`, `persistent`;
-`effective_kernel`, `beam_workspace`, `effective_beam`, `sky_ring`,
-`active_sky_ring`, `sky_fft`, `contraction_workspace`, `tile_peak`; and `total = persistent + tile_peak`.
+- `ringd_plan`, `ringd`, `accumulated`: arrays kept for the whole ring; their sum is
+  `persistent`.
+- `effective_kernel`, `beam_workspace`, `effective_beam`, `sky_ring`, `active_sky_ring`,
+  `sky_fft`, `contraction_workspace`: arrays of one `l` tile; `tile_peak` is the largest amount in use at once.
+- `total = persistent + tile_peak`.
 
-Scan moments are **not** included: they are already resident when the tiles are
-sized, and `scan_moments_gemm_memory_bytes` estimates them separately. Neither
-is the cuFFT workspace of the ring transform, which is plan-dependent and is
-the one term here that is not a closed form.
+The scan moments ([`scan_moments_gemm_memory_bytes`](@ref)) and the workspace of the
+Fourier transform ([`sky_ring_fft_workspace_bytes`](@ref)) are not included.
 
-`tile_peak` is the larger of the two moments inside a tile: building the
-effective beam, where the compact kernel, the beam matrices, the beam GEMM
-output and the effective beam are all live at once, and contracting, where the
-effective beam, the full-ring sky tile and its gathered copy are live. The
-gathered copy is free on a complete ring, where `select_active_sky_ring_gpu`
-returns its input. With `spin_reduction=true`, also account for the
-transient independent-mode FFT buffer and real-GEMM output workspace.
+Set `spin_reduction=true` for the memory of the reduced representation described in
+[Real Stokes spin reduction](@ref). `sky_fft` and `contraction_workspace` are its
+temporary arrays.
 """
 function ring_memory_bytes(
     cp::ConvolutionParams,
@@ -116,12 +112,9 @@ end
 """
     max_indexable_l_tile(cp, active_count) -> Int
 
-Largest `l` tile whose kernels still index with `Int32`.
-
-`build_effective_kernel_gpu` and `apply_beams_gemm_gpu` reject a tile whose
-flattened extent exceeds `typemax(Int32)`, so this is a hard ceiling
-independent of how much memory is free. Returns 0 when even a single `l` is
-too wide, which means the ring itself has to be split by pixels.
+Largest number of multipoles that can be processed together for `active_count` hit pixels
+with 32-bit indices, regardless of the free memory. The result is 0 if not even one
+multipole fits; the ring then has to be split by pixels.
 """
 function max_indexable_l_tile(
     cp::ConvolutionParams,
@@ -153,12 +146,13 @@ _available_device_bytes() = min(Int128(CUDA.total_memory()),
                                 Int128(CUDA.free_memory()) + Int128(CUDA.cached_memory()))
 
 """
-    streamed_tile_bytes(cp_batch, ring_pixels, active_pixels, l_tile; precision, complete_ring)
+    streamed_tile_bytes(cp_batch, ring_pixels, active_pixels, l_tile;
+                        precision=Float32, complete_ring=false)
 
-Peak explicit device buffers for one tile, including simultaneous K + full U
-+ gathered U during beam application. K and U both remain resident across beam
-batches. Scan moments, ringD, accumulators,
-the uploaded alm/table and cuFFT's plan-dependent workspace are excluded.
+Peak GPU memory in bytes of one `l` tile in [`convolve_to_hdf5`](@ref). `cp_batch` is a
+[`ConvolutionParams`](@ref) whose `numofbeam` is the beam batch size. The scan moments,
+ringD, the accumulators, the uploaded inputs and the workspace of the Fourier transform
+are not included.
 """
 function streamed_tile_bytes(cp, ring_pixels, active_pixels, tile;
                              precision=Float32, complete_ring=false,
@@ -213,12 +207,8 @@ end
 """
     sky_ring_fft_workspace_bytes(precision, sky_count, term_count, pixel_count) -> Int128
 
-Device bytes cuFFT allocates for the in-place inverse transform along the pixel
-axis of `U[sky, term, pixel]`, asked of cuFFT itself (`cufftEstimateMany`, the
-strided batched layout `build_sky_ring_gpu` plans). It is either nothing, on
-ring lengths cuFFT handles directly, or one more copy of `U`; on an RTX A6000
-the measured plan allocation is this value plus about 10 MiB, which
-`_CUFFT_PLAN_OVERHEAD_BYTES` covers. Needs a functional CUDA device.
+GPU memory in bytes that cuFFT needs for the Fourier transform of one sky tile with the
+axes `(sky, term, pixel)`, as reported by cuFFT. Needs a CUDA GPU.
 """
 function sky_ring_fft_workspace_bytes(precision::Type, sky_count::Integer,
                                       term_count::Integer, pixel_count::Integer)
@@ -259,12 +249,9 @@ end
 """
     resident_ring_bytes(cp, precision; beta_order=8, moment_count=1, spin_reduction=false) -> Int128
 
-Device bytes that stay allocated while the `l` tiles of the widest ring
-(`4 * nside_output` pixels, all hit) are processed: the uploaded skies and
-Wigner-Chebyshev table, the ringD plan and stack, the scan moments and the
-accumulators of every beam. The table term is an upper bound, since it counts
-every `(M, n)` pair of the `kappa` band at every `l`. `moment_count` is the
-number of resident scan-moment sets (the active Fourier modes with HWP).
+GPU memory in bytes that [`convolve_to_hdf5`](@ref) keeps allocated while it works on the
+widest ring with all pixels hit: skies, Wigner table, ringD, scan moments and accumulators.
+`moment_count` is the number of HWP modulations of the beam, or 1 without a HWP.
 """
 function resident_ring_bytes(cp::ConvolutionParams, precision::Type; beta_order::Integer=8,
                              moment_count::Integer=1, spin_reduction::Bool=false)
@@ -285,38 +272,28 @@ function resident_ring_bytes(cp::ConvolutionParams, precision::Type; beta_order:
 end
 
 """
-    plan_beam_batches(cp, precision; available_bytes, memory_fraction=:auto,
-                      l_tile=:auto, max_l_tile=:auto, beta_order=8, multiple=1,
-                      moment_count=1, spin_reduction=false)
+    plan_beam_batches(cp, precision; available_bytes, memory_fraction=:auto, l_tile=:auto,
+                      max_l_tile=:auto, beta_order=8, multiple=1, moment_count=1,
+                      spin_reduction=false)
 
-Choose how many beams to apply together, from the memory model alone. With
-HWP, pass the effective geometry parameters and the active `moment_count`.
+Compute the beam batch size and `l` tile that [`convolve_to_hdf5`](@ref) chooses with
+`beam_batch_size=:auto`. No GPU is needed.
 
-The plan is made for the widest ring (`4 * nside_output` pixels, all hit, with
-the gathered sky copy of an incomplete ring), so it holds for every other ring.
-`available_bytes` is the device memory free before anything is uploaded;
-`resident_ring_bytes` is taken off it and `memory_fraction` of the rest is the
-tile budget, the same rule `l_tile=:auto` applies ring by ring. With
-`memory_fraction=:auto` each multipole of a tile is charged one extra copy of
-the FFT input (the reduced spectrum when `spin_reduction=true`) for the
-cuFFT workspace, the larger of the two cases
-`sky_ring_fft_workspace_bytes` can return, so the plan needs no device.
+- `available_bytes`: free GPU memory before the run.
+- `memory_fraction`, `l_tile`, `max_l_tile`, `beta_order`: as in
+  [`convolve_to_hdf5`](@ref).
+- `multiple`: make the batch size a multiple of this number, for example the number of
+  detectors in a group.
+- `moment_count`: as in [`resident_ring_bytes`](@ref).
+- `spin_reduction`: whether the run uses the reduced representation described in
+  [Real Stokes spin reduction](@ref).
 
-The rule follows a timing sweep, not the memory limit (RTX A6000, Float32,
-nside 512, lmax 1200, bnmax 120, kappa 10, 10 skies, 40 beams, two full rings):
-going from 5 to 10 beams per batch made a ring about 22% faster and 10 to 20
-another 3 to 4%, with nothing more at 40; the `l` tile width changed the time
-by 1 to 2% between 1 and 8, and wider tiles were up to 15% slower with 5 skies
-and 5 beams. So the beams are split into the fewest batches of about
-`_AUTO_BEAM_BATCH` each, in whole multiples of `multiple` (the detectors of one
-group, or 1), the batch is reduced only if it does not fit, and the tile is the
-widest that fits the budget, the `Int32` index limit and `max_l_tile`, whose
-`:auto` value is `_AUTO_MAX_L_TILE`. Memory beyond that is left unused because
-it buys no speed.
+The plan is made for the widest ring with all pixels hit. It uses batches of about 20
+beams, or fewer if they do not fit, and tiles of up to 8 multipoles.
 
-Returns `(batch_size, l_tile, batch_count, tile_count, tile_bytes,
-resident_bytes, tile_budget)`. Throws `ArgumentError` when not even one group
-of beams and one multipole fit.
+Returns a named tuple with `batch_size`, `l_tile`, `batch_count`, `tile_count`,
+`tile_bytes`, `resident_bytes` and `tile_budget`. Throws an `ArgumentError` if not even
+one batch of `multiple` beams with one multipole fits.
 """
 function plan_beam_batches(cp::ConvolutionParams, precision::Type;
                            available_bytes::Integer, memory_fraction=:auto,

@@ -1,85 +1,53 @@
 # Tutorial
 
-[tutorial.ipynb](tutorial.ipynb) walks through a one-year, single-detector scan
-generated with Falcons.jl in twelve consecutive observation chunks, retaining
-a few HEALPix rings, preparing toy sky/beam harmonics, running GPU convolution,
-and reading and plotting the HDF5 maps. The defaults use nside 8, lmax 16, 1 Hz sampling,
-and three equatorial rings. A month is one twelfth of a 365.25-day year in this
-example, not a calendar month.
+[tutorial.ipynb](tutorial.ipynb) convolves a simulated sky with a Gaussian beam
+over a one-year LiteBIRD-like scan with an ideal rotating half-wave plate. It
+writes the two input files and the configuration, generates the pointings on the
+GPU during the convolution, plots the I/Q/U maps, and compares them with the
+expected smoothed sky. The defaults are nside 32, lmax 64, one detector and
+0.1 Hz sampling. They keep the run short and are not science settings.
+
+The notebook is stored with its outputs, so the maps can be viewed on GitHub
+without running it.
+
+## Requirements
+
+- Julia 1.12
+- An NVIDIA GPU for which `CUDA.functional()` is true. Without one, the cells
+  that prepare the configuration and the inputs still run.
+- Jupyter, or an editor that can run Julia notebooks
 
 ## Setup
 
-Use Julia 1.12. The notebook environment keeps Falcons, plotting and Jupyter
-dependencies out of the package environment. From the repository root:
+From the repository root, install the packages:
 
 ```bash
 julia --project=notebook -e 'using Pkg; Pkg.instantiate()'
 ```
 
-The `[sources]` entries in `notebook/Project.toml` resolve Scanvolver from the
-repository root and Falcons from commit
-`09087784b3f7aff2085b6e8d221d1c4f53e2ef82`, the same Falcons 1.1.0 revision
-used by Scanvolver's GPU pointing extension. The notebook supports CUDA 5 and 6.
-
-If this environment already has a Manifest from the old tutorial, run
-`julia --project=notebook -e 'using Pkg; Pkg.add(url="https://github.com/yusuke-takase/Falcons.jl", rev="09087784b3f7aff2085b6e8d221d1c4f53e2ef82"); Pkg.instantiate()'`.
-Restart the notebook kernel after changing dependencies; an already loaded
-Falcons module cannot be replaced by activating the new environment.
-
-To register a kernel for this environment, run from the repository root:
+Then register a kernel for this environment:
 
 ```bash
 julia --project=notebook -e 'using IJulia; IJulia.installkernel("Scanvolver tutorial", "--project=$(abspath("notebook"))", "--threads=auto")'
 ```
 
-Open `tutorial.ipynb` in Jupyter or an editor with Julia notebook support, select
-the registered kernel, and run the cells in order. The kernel working directory
-must be either the repository root or `notebook/`. The setup cell activates the
-notebook environment explicitly.
+Open `tutorial.ipynb`, select this kernel, and run the cells in order. The
+working directory of the kernel must be the repository root or `notebook/`.
 
-## CPU and GPU execution
+`notebook/Project.toml` takes Scanvolver from this checkout and fixes the
+versions of Falcons.jl and CUDA.jl that on-the-fly pointing accepts. If
+`instantiate` fails or loads other versions because an older
+`notebook/Manifest.toml` is present, delete that file and run it again. Restart
+the kernel after changing the environment.
 
-Pointing generation defaults to `Falcons.CPUBackend()`. To use CUDA, set
-`pointing_backend = Falcons.GPUBackend(gpu_ids=device_ids)` in the configuration
-cell. Both backends return host pointing arrays for Scanvolver's scan buffer.
-Harmonic preparation, scan-buffer construction, and hit plots run on the CPU.
-The generator produces one month only when the buffer builder asks for it;
-it does not materialize a year of input chunks. Retained
-pointings remain in the buffer, and construction also needs working memory.
+## Output files
 
-The scan is represented by `SpinningScanningStrategy`, `InstrumentInfo`,
-`DetectorInfo`, and `Observation`. `split_observation` partitions its sample
-grid, preserving absolute times across boundaries. Pointings explicitly use
-`Falcons.Ecliptic`, matching the input sky. The previous 45/50 degree geometry,
-192.348 minute precession, 0.05 rpm spin, and HWP-free setup are retained.
+The inputs and the maps are written to a temporary directory, which is deleted
+when the kernel stops. To keep them, set `work_dir` to a directory of your own.
+An existing output is never overwritten, so use a new output directory for each
+run.
 
-Convolution requires an NVIDIA GPU for which `CUDA.functional()` is true in
-the Julia kernel. On a CPU-only machine, the convolution and dependent HDF5/map
-plot cells explicitly skip. One GPU is selected by default. A multi-GPU kernel
-needs at least one Julia thread per selected GPU.
+## Your own pointings
 
-Each convolution run writes to a fresh temporary directory. Julia removes that
-directory on exit; choose a new path in an existing persistent directory if you
-want to keep the output. Existing files are never overwritten.
-
-An earlier revision (`08a861f`, before the Falcons migration) completed the
-default full-year workflow on an RTX A6000 with Julia 1.12.6, including GPU
-convolution, HDF5 readback, and plotting. That run does not validate this
-Falcons migration. The migrated notebook's code cells were run on Julia 1.12.5
-with two one-hour CPU chunks at 1 Hz (7,200 samples, 1,239 retained hits).
-All 25 integration checks passed, including equality with single-call buffer
-ingestion, a non-integer sample-rate split, and the full-year month boundaries.
-A second smoke run on an RTX A6000 with Julia 1.12.6 and CUDA.jl 5.11.3
-passed all 42 integration checks, including GPU convolution, HDF5 readback,
-and plotting with both CPU and GPU Falcons pointings. The maximum CPU/GPU
-pointing difference was 5.5e-15 rad, and all compared finite map values were
-identical. The short scan has limited angle coverage: only 6, 3, and 6 of the
-96 Stokes values in rings 15, 16, and 17 were finite; the remaining values
-were NaN for missing or insufficiently conditioned coverage, as expected.
-The default full year has not been rerun for this migration.
-Its toy harmonics and low sampling rate demonstrate usage, rather than a
-scientifically validated simulation. See the [HDF5 reference](../docs/hdf5_output.md)
-for runtime settings and output details.
-
-Notebook outputs are cleared in the repository so that local paths, hardware
-details, and stale numerical results are not published as source artifacts.
+If the pointings already exist as arrays, see
+[Using your own pointings](https://yuya-nagano-ou.github.io/Scanvolver.jl/dev/man/scan_buffer/).

@@ -1,10 +1,10 @@
 """
     GPUAlm{T}
 
-Sky harmonic coefficients resident on one CUDA device. `values` has layout
-`values[m_index, spin, sky, l_index]`, where spin is ordered `(0,+2,-2)`, or `(0,+2)` with `spin_reduction=true`.
-For each `l`, the valid leading part of the first axis is `m=-l:l`; the
-remaining padded entries are zero.
+Sky coefficients on a GPU, as returned by [`upload_alm_gpu`](@ref). `values` has the axes
+`(m_index, spin, sky, l_index)` with the spin order `(0, +2, -2)`, or `(0, +2)` with
+`spin_reduction=true`. For each `l`, the first `2l + 1` entries of the first axis are
+`m = -l:l`, and the others are zero.
 """
 struct GPUAlm{T<:_HARMONIC_PRECISIONS}
     values::CuArray{Complex{T},4}
@@ -51,11 +51,12 @@ end
 """
     upload_alm_gpu(prepared_alm; device_id=nothing, spin_reduction=false) -> GPUAlm
 
-Pack ragged, host-resident `PreparedAlm` slices into one contiguous CUDA
-array. The result is independent of the scan ring and can be reused for all
-rings and all `l` tiles on the selected device. `spin_reduction=true` checks
-the exact real-Stokes relations and uploads only `(0,+2)`; subsequent sky
-tiles use the independent real representation described in `docs/spin_reduction.md`.
+Copy a [`PreparedAlm`](@ref) to a GPU, by default the current one. The result can be used
+for all rings and multipoles.
+
+With `spin_reduction=true`, only the spins `(0, +2)` are copied. An `ArgumentError` is thrown
+if the coefficients are not those of real I, Q and U maps; see
+[Real Stokes spin reduction](@ref).
 """
 function upload_alm_gpu(
     alm::PreparedAlm{T};

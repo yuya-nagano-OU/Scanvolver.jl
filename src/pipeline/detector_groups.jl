@@ -17,7 +17,13 @@ function normalized_detector_weights(offsets, weights)
     return Float64.(weights) ./ sum(weights)
 end
 
-"""Split prepared beams into batches containing only complete detector groups."""
+"""
+    detector_group_batches(blm, detectors_per_group, group_batch_size)
+
+Split prepared beams into batches of at most `group_batch_size` complete detector
+groups. Returns a vector of named tuples `(indices, groups, blm)`: the beam numbers,
+the group numbers and the prepared beams of the batch.
+"""
 function detector_group_batches(blm::Union{PreparedBlm,PreparedHWPBlm}, detectors_per_group::Integer,
                                 group_batch_size::Integer)
     detectors_per_group > 0 || throw(ArgumentError("detectors_per_group must be positive"))
@@ -37,13 +43,15 @@ function detector_group_batches(blm::Union{PreparedBlm,PreparedHWPBlm}, detector
 end
 
 """
-    reduce_detector_accumulators(values, detector_offsets, detector_weights)
+    reduce_detector_accumulators(values, detector_offsets, detector_weights; hwp=false)
 
-Combine consecutive detector accumulators before mapmaking.  `values` has axes
-`(sky, input_beam, active_pixel, scan_weight)`.  The first scan weight is
-averaged directly; the spin-2 scan weight is averaged after multiplication by
-`exp(2im * detector_offset)`.  The returned axes are
-`(sky, detector_group, active_pixel, scan_weight)`.
+Average the convolution results of consecutive detectors into groups, with weights
+normalized to one. `values` has the axes `(sky, beam, active_pixel, scan_weight)`, and
+the result `(sky, group, active_pixel, scan_weight)`.
+
+The spin-2 part of a detector with offset `δ` (radians) is multiplied by `exp(2iδ)`
+first, or by `exp(-2iδ)` with `hwp=true`, because a HWP reverses the sign of the
+offset.
 """
 function reduce_detector_accumulators(values::AbstractArray{Complex{T},4},
                                       detector_offsets, detector_weights; hwp::Bool=false) where {T}
@@ -66,13 +74,14 @@ function reduce_detector_accumulators(values::AbstractArray{Complex{T},4},
 end
 
 """
-    grouped_ring_stokes(grouped, angles, detector_offsets, detector_weights; ...)
+    grouped_ring_stokes(grouped, angles, detector_offsets, detector_weights;
+                        rcond=1e-2, unseen=NaN, precision=Float64)
 
-Mapmake detector-grouped sufficient statistics using Scanvolver's existing
-`Q+iU` convention.  Detector offsets rotate both the spin-2 data moment and
-the scan moments.  The standard Qp/Qm/Up/Um quartet makes the joint `h2` and
-`h4` vanish, but they are evaluated explicitly so other offset sets remain
-well-defined.
+Solve one ring for I, Q and U per detector group. `grouped` is the result of
+[`reduce_detector_accumulators`](@ref) with the same offsets (radians) and weights,
+and `angles` the [`Angles`](@ref) of its active pixels. Returns an array with the axes
+`(sky, group, I/Q/U, active_pixel)`. The keywords and the solution are those of
+[`ring_stokes`](@ref).
 """
 function grouped_ring_stokes(grouped::AbstractArray{Complex{T},4}, angles,
                              detector_offsets, detector_weights;
@@ -175,15 +184,26 @@ function write_layout!(file, layout::DetectorGroupMaps, cp, devices)
 end
 
 """
-    convolve_detector_groups_to_hdf5(cp, buffer, alm, blm; output_path, ...)
+    convolve_detector_groups_to_hdf5(cp, buffer, alm, blm; output_path, kwargs...) -> String
 
-Convolve every input detector beam, combine consecutive detector groups at the
-sufficient-statistic level, then perform one Scanvolver mapmaking solve per
-group. The ring queue, tiling and HDF5 bookkeeping are those of
-`convolve_to_hdf5`; only the per-batch solve and the file
-metadata differ. `group_batch_size=:auto` (the default) and `devices=:auto`
-work as in `convolve_to_hdf5`, in whole detector groups. The default group order is `Qp,Qm,Up,Um` with offsets
-`0, pi/2, pi/4, 3pi/4`.
+Like [`convolve_to_hdf5`](@ref), but combine consecutive beams into groups of
+co-pointed detectors and solve one map per sky and group. All detectors of a group
+share the pointings of `buffer` and differ in their polarization direction. Read a
+ring with [`read_group_ring_hdf5`](@ref).
+
+- `detector_offsets=(0, π/2, π/4, 3π/4)`: polarization direction of each detector of
+  a group relative to `psi`, in radians. `cp.numofbeam` must be a multiple of the
+  number of offsets. The offsets enter only the map solution, so each beam must
+  already contain the rotation of its detector.
+- `detector_labels=("Qp", "Qm", "Up", "Um")`: labels stored in the file.
+- `detector_weights`: positive relative weights within a group; equal by default.
+- `group_batch_size=:auto`: number of groups applied together, in place of
+  `beam_batch_size`.
+- `input_beam_ids`, `group_ids`, `input_beam_metadata`, `group_metadata`: labels and
+  metadata per input beam and per group.
+
+The other keywords are those of [`convolve_to_hdf5`](@ref). `batch_callback` receives
+the field `groups` in place of `beams`.
 """
 function convolve_detector_groups_to_hdf5(
     cp::ConvolutionParams, buffer::RingScanBuffer,
@@ -248,6 +268,12 @@ function convolve_detector_groups_to_hdf5(
         batch_size_setting=group_batch_size === :auto ? "auto" : "manual")
 end
 
-"""Read a completed ring as `(sky, detector_group, I/Q/U, ring_pixel)`."""
+"""
+    read_group_ring_hdf5(path, ring; skies=nothing, groups=nothing)
+
+Read one ring of a file with detector groups or matched pairs. Returns an array with
+the axes `(sky, group, I/Q/U, ring pixel)`. The arguments are those of
+[`read_ring_hdf5`](@ref), with `groups` in place of `beams`.
+"""
 read_group_ring_hdf5(path, ring::Integer; skies=nothing, groups=nothing) =
     read_ring_maps(path, ring, skies, groups, "group")

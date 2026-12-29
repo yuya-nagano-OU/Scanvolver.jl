@@ -1,13 +1,13 @@
 """
     RingConvolution{T}
 
-The convolution result of one HEALPix ring.
+Convolution result of one HEALPix ring before the map solution.
 
-`accumulated[sky, beam, active_pixel, scan_weight]` holds the two scan weights
-`(s=0, s=2)`; converting them to `(I, Q, U)` is a later stage. `positions` are
-the ascending hit positions within the ring and `pixels` the corresponding
-RING-ordered HEALPix indices, so the third axis of `accumulated` can be mapped
-back onto the sphere.
+`accumulated[sky, beam, active_pixel, scan_weight]` holds the averages over the
+samples of a pixel: `<S>` for the first scan weight and `<S exp(2iψ)>` for the second,
+with `ψ + 2η` in place of `ψ` behind a HWP. `positions` are the ascending 1-based
+positions of the hit pixels within the ring, and `pixels` their RING indices.
+[`ring_stokes`](@ref) converts the result to I, Q and U.
 """
 struct RingConvolution{T<:_HARMONIC_PRECISIONS}
     ring::Int
@@ -33,39 +33,23 @@ end
 """
     ring_stokes(result, angles; rcond=1e-2, unseen=NaN, precision=Float64)
 
-Solve one ring for `(I, Q, U)` into a ring-local
-`(sky, beam, stokes, active_pixel)` array, in the order of `result.positions`.
+Solve one ring for I, Q and U. `result` is a [`RingConvolution`](@ref), and `angles[k]`
+the [`Angles`](@ref) of the pixel at `result.positions[k]`. Returns an array of type
+`precision` with the axes `(sky, beam, I/Q/U, active_pixel)`.
 
-`result.accumulated[:, :, k, 1]` and `[:, :, k, 2]` are the hit-averaged
-`<S>` and `<S e^{2i psi}>` of the pixel at `result.positions[k]`, and `angles[k]`
-must be that pixel's scan geometry, in the order `make_ring_angles` returns.
-
-With `h2 = <e^{2i psi}>` and `h4 = <e^{4i psi}>` the per-pixel system is
+The signal model is `S = I + Q cos(2ψ) + U sin(2ψ)`, with `ψ + 2η` in place of `ψ` for
+samples with a HWP angle `η`. Q and U follow the HEALPix convention. With
+`h2 = <exp(2iψ)>` and `h4 = <exp(4iψ)>` over the samples of a pixel, the system is
 
 ```
-[ 1             0.5*conj(h2)   0.5*h2     ] [ x1 ]   [ <S>                    ]
-[ 0.5*h2        0.25           0.25*h4    ] [ x2 ] = [ <S e^{2i psi}>/2       ]
-[ 0.5*conj(h2)  0.25*conj(h4)  0.25       ] [ x3 ]   [ conj(<S e^{2i psi}>/2) ]
+[ 1             0.5*conj(h2)   0.5*h2     ] [ I      ]   [ <S>                   ]
+[ 0.5*h2        0.25           0.25*h4    ] [ Q + iU ] = [ <S exp(2iψ)>/2        ]
+[ 0.5*conj(h2)  0.25*conj(h4)  0.25       ] [ Q - iU ]   [ conj(<S exp(2iψ)>)/2  ]
 ```
 
-which is the ideal-detector model `S = I + Q cos(2 psi) + U sin(2 psi)` written
-with `x1 = I`, `x2 = Q + iU` and `x3 = conj(x2)`. Hence `I = real(x1)`,
-`Q = real(x2)` and `U = imag(x2)`. The matrix, the placement of the two
-conjugations, and the reciprocal-condition rejection are kept exactly as in the
-reference CPU implementation.
-
-A pixel is written as `unseen` when it has no hits or when the reciprocal
-condition number of the system is at most `rcond`, that is when the scan does
-not cover enough polarization angles to separate `Q` from `U`.
-The default `1e-2` is intentionally conservative for production maps; pass a
-smaller value explicitly only when retaining poorly conditioned pixels is
-useful for diagnostics.
-
-For HWP angles the same equations use `psi+2eta`, both for the sufficient
-statistics and the normal matrix. The system is factorized once per pixel and reused
-by every sky and beam. One ring is the bounded form of the result: at nside 512
-a full-sky map for 22 skies and 100 beams is about 83 GB in Float32, while one
-ring of it is a few MB, so the HDF5 pipelines write each ring as it is solved.
+A pixel becomes `unseen` when it has no samples, or when the reciprocal condition
+number of this matrix is at most `rcond`, that is, when the scan does not cover
+enough polarization angles. A smaller `rcond` keeps more poorly constrained pixels.
 """
 function ring_stokes(
     result::RingConvolution{T},

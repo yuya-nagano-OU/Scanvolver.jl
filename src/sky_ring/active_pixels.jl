@@ -1,16 +1,8 @@
 """
     ActiveRingPixels
 
-The scan-hit pixels of one HEALPix ring, resident on the device.
-
-`positions` holds strictly ascending, 1-based positions within the ring. It is
-built once per ring and reused by every `l` tile, so `select_active_sky_ring_gpu`
-never transfers indices back to the host.
-
-`complete` records whether the ring is fully hit. It is derived on the host at
-construction: strictly ascending, unique positions inside `1:ring_pixel_count`
-whose count equals `ring_pixel_count` can only be `1:ring_pixel_count`. A
-complete ring therefore needs no gather at all.
+Hit pixels of one ring, stored on the GPU. `positions` are their ascending 1-based
+positions within the ring, and `complete` tells whether every pixel of the ring is hit.
 """
 struct ActiveRingPixels
     positions::CuVector{Int32}
@@ -33,8 +25,8 @@ end
 """
     ActiveRingPixels(positions, ring_pixel_count; device_id=nothing)
 
-Upload the hit positions of one ring. `positions` must be strictly ascending,
-1-based, and contained in `1:ring_pixel_count`.
+Copy the hit positions of a ring with `ring_pixel_count` pixels to a GPU, by default the
+current one. `positions` must be strictly ascending and lie in `1:ring_pixel_count`.
 """
 function ActiveRingPixels(
     positions::AbstractVector{<:Integer},
@@ -109,21 +101,11 @@ end
 """
     select_active_sky_ring_gpu(sky_ring, active) -> CuArray
 
-Select the scan-hit columns of one sky-ring tile:
+Keep the hit pixels of a sky tile from [`build_sky_ring_gpu`](@ref). `active` is an
+[`ActiveRingPixels`](@ref), and the result has the axes `(sky, (spin,M,l), active_pixel)`.
 
-`U_active[sky, term, active_pixel] = U_full[sky, term, positions[active_pixel]]`.
-
-`sky_ring` covers every pixel of the ring because the inverse FFT is defined on
-the complete longitude grid, while the effective beam exists only for hit
-pixels. This gather is what makes the two operands of
-`accumulate_convolution_tile_gemm_gpu!` share one pixel axis. Only the pixel
-axis is touched: the `(spin, M, l)` term axis is copied verbatim, so one
-`ActiveRingPixels` is valid for every `l` tile of the ring, including a final
-tile of different width.
-
-**When `active.complete` is true the input is returned unchanged**, with no
-kernel launch and no allocation. The result then aliases `sky_ring`, so release
-it with `free_active_sky_ring!` rather than `CUDA.unsafe_free!`.
+If `active.complete` is true, `sky_ring` itself is returned without a copy. Release the
+result with [`free_active_sky_ring!`](@ref), which handles both cases.
 """
 select_active_sky_ring_gpu(sky_ring::CuArray{Complex{T},3}, active::ActiveRingPixels) where {T<:_HARMONIC_PRECISIONS} =
     _select_active_sky_ring_values(sky_ring, active)
@@ -186,9 +168,8 @@ end
 """
     free_active_sky_ring!(active_sky_ring, sky_ring)
 
-Release the result of `select_active_sky_ring_gpu` without double-freeing the
-full-ring tile it may alias. On a complete ring the two arguments are the same
-object and nothing is freed; the caller still owns `sky_ring`.
+Release the result of [`select_active_sky_ring_gpu`](@ref). If it is `sky_ring` itself,
+nothing is released.
 """
 function free_active_sky_ring!(
     active_sky_ring::CuArray,

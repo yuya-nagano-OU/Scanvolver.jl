@@ -1,88 +1,137 @@
 """
-    convolve_pointing_to_hdf5(config, harmonic_input_dir, output_dir; kwargs...)
+    convolve_pointing_to_hdf5(config, input_dir, output_dir; kwargs...) -> Dict
 
-Experimental on-the-fly multi-detector convolution. Load `Falcons` to activate
-its optional package extension. `config` follows the validation TOML schema;
-`harmonic_input_dir` contains `sky_alm.h5` and `beam_alm.h5`, and no pointing
-cache is required. The output directory holds streamed combined maps and raw
-mapmaking statistics. Returns a run summary, not full maps.
+Convolve every sky with the detectors of a simulated scan, computing the pointings on
+the GPU, and write one combined map per sky to `output_dir/maps.h5`. Load `Falcons`
+first. Needs a CUDA GPU.
 
-The extension currently uses a revision-pinned Falcons GPU bridge; see
-`validation/gpu_pointing_geometry/README.md` for the exact installation and
-validated scope. `sky_batch_size` bounds resident sky harmonics independently
-of the bank size; each pixel block's detector operator is reused across batches.
-Other controls include `band_rings`, `coverage_block`, `chunk_capacity`, `l_tile`,
-`max_pixels`, `device_budget_bytes`, `workspace_limit`, `metadata_budget`,
-`selection`, `detector_order` and `device`. Existing output is never overwritten.
+- `config`: dictionary with the scan, the detectors and the numerical settings; see
+  [On-the-fly pointing](@ref).
+- `input_dir`: directory with `sky_alm.h5` and `beam_alm.h5`.
+- `output_dir`: directory for the results. An existing result is never overwritten.
 
-The config's optional `systematics.pointing_error` table and detector-local
-`pointing_error` overrides specify detector-frame dx/dy offsets, Gaussian
-jitter standard deviations (radians), and a reproducible seed. Errors are
-generated on-device for each sample using its stable detector name and
-mission sample counter; the nominal pixels and mapmaking angles are preserved.
+The optional tables of `config["systematics"]` add pointing, gain and polarization-angle
+errors to the signal; the map is solved with the nominal pointing. See
+[Instrument systematics](@ref).
 
-Disk space is checked after planning and before the output directory,
-checkpoint or coverage files are created or an existing checkpoint is opened
-for writing. The estimate (`pointing_disk_requirement`) counts only files that
-do not exist yet, so resuming a pre-allocated checkpoint needs no second copy.
-With `devices=[...]`, shards and the merged output are summed per filesystem
-before any worker starts. A shortage raises `InsufficientDiskSpaceError`; the
-summary records the preflight under `disk_space`. `disk_space_only=true`
-returns the `disk_space_report` without creating anything, `disk_space_check=false`
-skips the check, and `disk_space_probe(path)` replaces the free-space
-observation (for example in tests). This is not a reservation: other
-processes, quotas or later I/O failures can still exhaust the space.
+Get the keywords from [`plan_pointing_convolution`](@ref), which fits them to the GPU
+memory:
+
+```julia
+plan = plan_pointing_convolution(config, input_dir)
+summary = convolve_pointing_to_hdf5(config, input_dir, output_dir; plan.options...)
+result = read_pointing_hdf5(joinpath(output_dir, "maps.h5"))
+```
+
+The returned summary is also written to `output_dir/summary.toml`. Among its entries are
+`"complete"`, `"wall_seconds"`, `"valid_pixels"` (number of solved pixels) and
+`"counts"`, where `"selected_hits"` is the number of samples used.
+
+GPU and block sizes; the defaults apply when no plan is passed:
+
+- `device=0`, or `devices=[0, 1]` for one process per GPU. CUDA device numbers start
+  at 0.
+- `device_budget_bytes=0`: GPU memory to use; 0 chooses it from the free memory.
+- `sky_batch_size=8`, `l_tile=8`: skies and multipoles processed together.
+- `band_rings=4`, `max_pixels`: largest number of rings and of pixels in a block.
+- `chunk_capacity=1<<18`: samples generated together.
+- `coverage_block=128`: consecutive samples that are selected or skipped together.
+- `workspace_limit=512<<20`: bytes of temporary GPU memory for the scan moments.
+- `metadata_budget=256<<20`: bytes of host memory for the tables of `coverage_block`.
+- `beam_cache_budget=256<<20`, `sky_cache_budget=2<<30`, `plan_cache_budget=8<<20`:
+  bytes of the caches for beams, skies (host) and detector plans (GPU).
+- `reclaim_per_band=true`: return cached GPU memory after every block.
+
+Choice of the work:
+
+- `selection=:coverage`: generate only the samples that can fall in a block. `:full`
+  generates all samples for every block.
+- `group_beams=true`: combine detectors that have the same beam before the beam is
+  applied.
+- `detector_order`: order in which the detectors are processed.
+- `block_indices=nothing`: compute only these pixel blocks, which leaves the map
+  incomplete.
+- `resume=false`: continue an interrupted run; see
+  [`plan_pointing_convolution`](@ref).
+- `progress_callback=nothing`: called with `(; block, first_pixel, last_pixel)` after
+  each finished block. Not available with several `devices`.
+
+Disk space:
+
+- `disk_space_check=true`: compare the size of the new files with the free space before
+  anything is created, and throw [`InsufficientDiskSpaceError`](@ref) if it is too
+  small. The space is not reserved.
+- `disk_space_only=false`: with `true`, return the [`disk_space_report`](@ref) and do
+  not run.
+- `disk_space_probe`: function that measures the free space, as in
+  [`disk_space_report`](@ref).
 """
 function convolve_pointing_to_hdf5 end
 
 """
-    plan_pointing_convolution(config, harmonic_input_dir; kwargs...)
+    plan_pointing_convolution(config, input_dir; kwargs...) -> NamedTuple
 
-Choose a bounded execution plan for the on-the-fly GPU path (load Falcons).
-Returns `options`, a keyword NamedTuple usable as
-`convolve_pointing_to_hdf5(config, inputs, output; plan.options...)`, plus a
-memory breakdown and the fixed pixel blocks. Planning reads inputs but writes
-no output and runs no pointing kernels. Scientific precision remains that in `config`. Pointing-error runs reserve
-a conservative angle interval and numerical orders; execution measures the
-actual beta maximum in the coverage prepass and selects the final Wigner
-parameters. Integer kappa and beta_order are minima for measured runs;
-`"auto"` selects them from the absolute Wigner-element tolerance
-(`convolution.pointing_wigner_atol`, default 1e-5).
-Candidate selection uses a work-count heuristic,
-not timing measurements or a claim of fastest performance.
+Choose the block sizes of an on-the-fly run so that it fits the GPU memory. Load
+`Falcons` first. Needs a CUDA GPU. The inputs are read, nothing is written, and the
+settings in `config` are not changed.
 
-Choose `device=0` or `devices=[0,1]` and optionally `device_budget_bytes`.
-`l_tile`, `sky_batch_size`, `chunk_capacity` and `band_rings` accept `:auto`
-or positive manual values. `coverage_block` defaults to 128 time samples;
-`workspace_limit=:auto` reserves at most one eighth of the device budget,
-capped by `max_workspace_limit=512<<20`. Auto candidate ceilings default to
-64 l values, 8 skies, 1<<18 time samples and 16 rings per band.
+With a pointing error, the plan reserves memory for the largest possible displacement. The
+run then measures the displacement and sets the Fourier band and the Chebyshev order from
+it; integer `kappa` and `beta_order` in `config` are lower limits. See
+[Instrument systematics](@ref).
 
-For restart planning, `resume_from` is the checkpoint file (or its directory).
-Its saved numerical controls and block layout are reused, checked against
-current input/source provenance and the current memory budget. Incompatible
-manual overrides are rejected. Inputs and checkpoints are kept read-only.
+The result has the fields
 
-`plan.disk_space` lists the files the planned run would create, with bytes by
-role and in total (`required_bytes`): paths are relative to the future output
-directory for a new run, or absolute and existence-based for `resume_from`.
-No free space is probed; execution checks the real filesystem again.
+- `options`: keywords for [`convolve_pointing_to_hdf5`](@ref).
+- `blocks`: ring and pixel range of each pixel block.
+- `metadata`: dictionary that describes the plan, for example
+  `"estimated_peak_bytes"` and `"planned_blocks"`.
+- `disk_space`: files that the run will create, with the total in `required_bytes`.
+- `run_fingerprint`, `provenance`: identification of the inputs, settings and source.
+
+GPU:
+
+- `device=0`, or `devices=[0, 1]` to use several GPUs.
+- `device_budget_bytes=0`: memory limit per GPU. By default 80% of the free memory, or
+  70% with `devices`; a larger value has no effect.
+
+Sizes, each `:auto` or a positive integer that fixes it:
+
+| Keyword | Upper limit of `:auto` |
+|:---|:---|
+| `l_tile` | `max_l_tile=64` |
+| `sky_batch_size` | `max_sky_batch_size=8` |
+| `chunk_capacity` | `max_chunk_capacity=1<<18` |
+| `band_rings` | `max_band_rings=16` |
+| `workspace_limit` | `max_workspace_limit=512<<20` |
+| `coverage_block` | 128 |
+
+`max_pixels`, `selection`, `group_beams`, `detector_order` and the cache budgets are
+passed on to [`convolve_pointing_to_hdf5`](@ref), which describes all sizes.
+
+To continue an interrupted run, pass its output directory, or its `maps.h5`, as
+`resume_from`. The plan then repeats the saved sizes and blocks, and an
+`ArgumentError` is raised if the inputs, `config`, the source or a size given here
+differ.
 """
 function plan_pointing_convolution end
 
 """
-    merge_pointing_hdf5(shard_paths, output_dir; resume=false, sky_batch_size=8)
+    merge_pointing_hdf5(paths, output_dir; kwargs...) -> Dict
 
-Experimental merge of disjoint, committed on-the-fly pixel blocks. Load Falcons
-for the writer extension. Input/config/source/block-plan provenance must match;
-overlap, running shards and (by default) missing blocks are rejected. Copying is
-bounded by a pixel block and sky batch. `require_complete=false` permits an
-explicit partial output; the normal reader rejects it unless requested.
+Combine partial results of one on-the-fly run into `output_dir/maps.h5`. Load `Falcons`
+first. `convolve_pointing_to_hdf5` with several `devices` does this itself.
 
-`convolve_pointing_to_hdf5(...; devices=[0,1])` runs one process per GPU and
-uses this merge automatically, with checkpoints for every worker and the merge.
-The same `disk_space_check`, `disk_space_only` and `disk_space_probe` keywords
-apply: a new merged file is checked after the read-only shard validation and
-before the destination is created; resuming an existing merge needs no copy.
+`paths` are the `maps.h5` files, or their directories. They must come from the same
+inputs, settings and block plan, and contain different finished blocks. Returns a
+summary, which is also written to `output_dir/summary.toml`.
+
+- `require_complete=true`: throw an error if a block is missing. With `false` the
+  result is incomplete, and [`read_pointing_hdf5`](@ref) needs `require_complete=false`
+  as well.
+- `resume=false`: continue an interrupted merge.
+- `sky_batch_size=8`: skies copied together.
+- `disk_space_check=true`, `disk_space_only=false`, `disk_space_probe`: as in
+  [`convolve_pointing_to_hdf5`](@ref).
 """
 function merge_pointing_hdf5 end
