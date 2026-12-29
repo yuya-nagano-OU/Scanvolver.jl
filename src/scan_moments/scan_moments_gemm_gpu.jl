@@ -185,6 +185,59 @@ function _copy_scan_moment_gemm_product_kernel!(
     return nothing
 end
 
+"""
+    _scan_moments_gemm_index_overflow(q_count, n_count, max_hits, pixel_count)
+
+Return `nothing` if every GEMM kernel can index its padded array with Int32,
+otherwise the first offending `(product, count)`. Each kernel launches whole
+blocks of `_SCAN_MOMENT_GPU_THREADS` and computes its global thread index in
+Int32, so the launched thread count, not only the element count, must fit.
+"""
+function _scan_moments_gemm_index_overflow(
+    q_count::Integer,
+    n_count::Integer,
+    max_hits::Integer,
+    pixel_count::Integer,
+)
+    q = Int128(q_count)
+    n = Int128(n_count)
+    hits = Int128(max_hits)
+    pixels = Int128(pixel_count)
+    padded_counts = (
+        "q_count*max_hits*pixels" => q * hits * pixels,   # phase_q
+        "max_hits*n_count*pixels" => hits * n * pixels,   # phase_n, rhs
+        "max_hits*pixels" => hits * pixels,               # chebyshev, psi2
+        "q_count*n_count*pixels" => q * n * pixels,       # product copy
+    )
+    for (product, count) in padded_counts
+        launched_threads =
+            cld(count, _SCAN_MOMENT_GPU_THREADS) * _SCAN_MOMENT_GPU_THREADS
+        launched_threads > typemax(Int32) && return (product, count)
+    end
+    return nothing
+end
+
+function _scan_moments_gemm_index_overflow(
+    plan::ScanMomentPlan,
+    angles::AbstractVector{<:Angles},
+)
+    return _scan_moments_gemm_index_overflow(
+        2 * plan.kappa + 1,
+        2 * plan.nmax + 1,
+        maximum(angle.num for angle in angles),
+        length(angles),
+    )
+end
+
+function _scan_moments_gemm_index_overflow_message(overflow, plan, angles)
+    product, count = overflow
+    max_hits = maximum(angle.num for angle in angles)
+    return "GEMM scan moments: padded $product = $count " *
+        "(kappa=$(plan.kappa), nmax=$(plan.nmax), max_hits=$max_hits, " *
+        "pixels=$(length(angles))) exceeds Int32 kernel indexing; " *
+        "use method=:direct"
+end
+
 function _scan_moments_gemm_shape(
     plan::ScanMomentPlan,
     angles::AbstractVector{<:Angles},
@@ -213,6 +266,14 @@ function _scan_moments_gemm_shape(
         throw(ArgumentError(
             "GEMM scan moment dimensions exceed Int32 indexing",
         ))
+    # The kernels index the padded arrays with Int32; a product that wraps
+    # would make them read and write out of bounds.
+    overflow = _scan_moments_gemm_index_overflow(
+        q_count, n_count, max_hits, length(angles),
+    )
+    overflow === nothing || throw(ArgumentError(
+        _scan_moments_gemm_index_overflow_message(overflow, plan, angles),
+    ))
     return q_count, n_count, max_hits, length(angles)
 end
 
@@ -260,7 +321,8 @@ end
 Scan moments of several pixels, computed with batched matrix products. The arguments and
 the result are those of [`scan_moments_gpu`](@ref). This method is fast but needs
 workspace for the largest hit count of any pixel; see
-[`scan_moments_gemm_memory_bytes`](@ref).
+[`scan_moments_gemm_memory_bytes`](@ref). It throws an `ArgumentError` before allocating
+if a workspace array is too large for the Int32 indexing of the GPU kernels.
 """
 function scan_moments_gemm_gpu(
     plan::ScanMomentPlan{T},
@@ -427,7 +489,7 @@ function scan_moments_gemm_gpu(
 end
 
 """
-    scan_moments_gpu(plan, angles; method=:gemm, fallback_to_direct=true,
+    scan_moments_gpu(plan, angles; method=:direct, fallback_to_direct=true,
                      memory_fraction=0.8, hwp_mode=:constant,
                      demodulate_hwp=false) -> CuArray
 
@@ -436,15 +498,16 @@ Scan moments of several pixels on the GPU. `angles` is a vector with the
 `(scan_weight, beta_mode, q, n, pixel)`; the first four, `hwp_mode` and `demodulate_hwp`
 are described in [`scan_moments_cpu`](@ref).
 
-`method` is `:gemm` ([`scan_moments_gemm_gpu`](@ref)) or `:direct`
-([`scan_moments_direct_gpu`](@ref)). If `:gemm` needs more than `memory_fraction` of the
-free GPU memory, or runs out of memory, the direct method is used with a warning; with
-`fallback_to_direct=false` an error is raised instead.
+`method` is `:direct` ([`scan_moments_direct_gpu`](@ref)), which needs little memory beyond
+its result, or `:gemm` ([`scan_moments_gemm_gpu`](@ref)), which is faster but pads every
+pixel to the largest hit count. If `:gemm` needs more than `memory_fraction` of the free
+GPU memory, exceeds the Int32 indexing of its kernels, or runs out of memory, the direct
+method is used with a warning; with `fallback_to_direct=false` an error is raised instead.
 """
 function scan_moments_gpu(
     plan::ScanMomentPlan{T},
     angles::AbstractVector{<:Angles};
-    method::Symbol=:gemm,
+    method::Symbol=:direct,
     fallback_to_direct::Bool=true,
     memory_fraction::Real=0.8,
     hwp_mode::Symbol=:constant,
@@ -477,6 +540,16 @@ function scan_moments_gpu(
             "GEMM scan moments require at least one hit",
         ))
         @warn "GEMM scan moments received no hits; falling back to direct GPU path"
+        return scan_moments_direct_gpu(plan, angles; hwp_mode, demodulate_hwp)
+    end
+
+    # Checked before the memory estimate, which would throw on it: a padded
+    # product beyond Int32 can still fit a large device's memory budget.
+    overflow = _scan_moments_gemm_index_overflow(plan, angles)
+    if overflow !== nothing
+        message = _scan_moments_gemm_index_overflow_message(overflow, plan, angles)
+        fallback_to_direct || throw(ArgumentError(message))
+        @warn "GEMM scan moments exceed Int32 kernel indexing; falling back to direct GPU path" product=overflow[1] padded_count=overflow[2] max_hits=maximum(angle.num for angle in angles) pixels=length(angles)
         return scan_moments_direct_gpu(plan, angles; hwp_mode, demodulate_hwp)
     end
 

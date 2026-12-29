@@ -39,7 +39,7 @@ order but without beam batching. The caller owns `result.accumulated`.
 """
 function _convolve_ring_stages(
     cp, geometry, active, angles, alm, blm, table, plan;
-    l_tile, moment_method=:gemm,
+    l_tile, moment_method=:direct,
 )
     T = typeof(plan.beta_max)
     context = ringd_context(cp; precision=T)
@@ -641,17 +641,26 @@ end
                 plan,
                 angles,
             )
+            gemm_dispatch_device = CUDA.@sync scan_moments_gpu(
+                plan,
+                angles;
+                method=:gemm,
+            )
             direct = Array(direct_device)
             gemm = Array(gemm_device)
             default = Array(default_device)
+            gemm_dispatch = Array(gemm_dispatch_device)
             CUDA.unsafe_free!(direct_device)
             CUDA.unsafe_free!(gemm_device)
             CUDA.unsafe_free!(default_device)
+            CUDA.unsafe_free!(gemm_dispatch_device)
 
             @test size(gemm) == (2, 6, 5, 3, 3)
             @test eltype(gemm) === Complex{precision}
             tolerance = precision == Float32 ? 2e-5 : 2e-12
-            @test default ≈ gemm atol=tolerance rtol=tolerance
+            # The default method is the direct kernel; GEMM agrees with it.
+            @test default == direct
+            @test gemm_dispatch ≈ direct atol=tolerance rtol=tolerance
             for pixel_index in eachindex(angles)
                 @test @view(direct[:, :, :, :, pixel_index]) ≈
                     expected[pixel_index] atol=tolerance rtol=tolerance
@@ -681,18 +690,29 @@ end
             CUDA.@sync scan_moments_gpu(
                 plan,
                 angles;
+                method=:gemm,
                 memory_fraction=0.0,
             )
         end
-        @test Array(fallback_device) == Array(direct_device)
+        direct_host = Array(direct_device)
+        @test Array(fallback_device) == direct_host
         CUDA.unsafe_free!(direct_device)
         CUDA.unsafe_free!(fallback_device)
         @test_throws ArgumentError scan_moments_gpu(
             plan,
             angles;
+            method=:gemm,
             memory_fraction=0.0,
             fallback_to_direct=false,
         )
+        # The default direct method has no GEMM budget to exceed: no warning.
+        default_device = @test_logs CUDA.@sync scan_moments_gpu(
+            plan,
+            angles;
+            memory_fraction=0.0,
+        )
+        @test Array(default_device) == direct_host
+        CUDA.unsafe_free!(default_device)
         @test_throws ArgumentError scan_moments_gpu(
             plan,
             angles;
@@ -719,6 +739,81 @@ end
             plan,
             angles,
         )
+    end
+end
+
+@testset "Scan moment GEMM Int32 guard" begin
+    guard = Scanvolver._scan_moments_gemm_index_overflow
+    @test guard(41, 301, 100, 1024) === nothing
+    # kappa 20 and bnmax 150 (q 41, n 301) on a 1024-pixel ring: 7,000 hits in
+    # the busiest pixel already wrap the Int32 index of phase_n and rhs.
+    @test guard(41, 301, 7_000, 1024) ==
+        ("max_hits*n_count*pixels", Int128(7_000) * 301 * 1024)
+    @test guard(65_536, 1, 32_768, 1)[1] == "q_count*max_hits*pixels"
+    @test guard(41, 301, 1, 174_100)[1] == "q_count*n_count*pixels"
+    # Whole blocks of 256 threads are launched and indexed in Int32, so an
+    # element count of typemax(Int32) already overflows the thread index.
+    @test guard(1, 1, 2^23 - 1, 256) === nothing
+    @test guard(1, 1, 2^23, 256) !== nothing
+    @test guard(1, 1, typemax(Int32), 1) !== nothing
+
+    # 17,000 hits in one pixel and one hit in each of the others, padded to
+    # 2001 n modes: 63 pixels fit, 64 do not, while the direct kernel's output
+    # stays at 2 x 2001 x 64. In Float32 the GEMM workspace (35 GB) fits the
+    # memory budget of a 48 GB device; before the guard, GEMM then ran and
+    # died with CUDA_ERROR_ILLEGAL_ADDRESS.
+    cp = ConvolutionParams(nside_output=4, lstop=8, lmax=8, bnmax=1, κ=2)
+    busy = _synthetic_scan_moment_angles(cp; pixel=1, hit_count=17_000)
+    quiet = _synthetic_scan_moment_angles(cp; pixel=2, hit_count=1)
+    angles = vcat([busy], fill(quiet, 63))
+    plan = ScanMomentPlan(
+        kappa=0,
+        nmax=1000,
+        beta_order=1,
+        beta_max=1.05 * maximum(busy.β),
+        precision=Float32,
+    )
+    @test guard(plan, angles) ==
+        ("max_hits*n_count*pixels", Int128(17_000) * 2001 * 64)
+    @test guard(plan, angles[1:63]) === nothing
+    @test Scanvolver._scan_moments_gemm_shape(plan, angles[1:63]) ==
+        (1, 2001, 17_000, 63)
+    @test_throws ArgumentError Scanvolver._scan_moments_gemm_shape(plan, angles)
+    @test_throws ArgumentError scan_moments_gemm_memory_bytes(plan, angles)
+
+    if CUDA.functional()
+        direct_device = CUDA.@sync scan_moments_direct_gpu(plan, angles)
+        direct = Array(direct_device)
+        CUDA.unsafe_free!(direct_device)
+        # The scan average of 1 is 1 in every pixel, within the worst-case
+        # error of a sequential Float32 sum over the busiest pixel's hits.
+        @test direct[1, 1, 1, plan.nmax + 1, :] ≈ ones(64) atol=17_000 * eps(Float32)
+        @test all(isfinite, direct)
+
+        # The default is direct: no GEMM check runs and nothing is logged.
+        default_device = @test_logs CUDA.@sync scan_moments_gpu(plan, angles)
+        @test Array(default_device) == direct
+        CUDA.unsafe_free!(default_device)
+
+        # GEMM falls back to direct, like an over-budget workspace.
+        fallback_device = @test_logs (:warn, r"Int32") begin
+            CUDA.@sync scan_moments_gpu(plan, angles; method=:gemm)
+        end
+        @test Array(fallback_device) == direct
+        CUDA.unsafe_free!(fallback_device)
+
+        # Without fallback, and in the explicit GEMM entry point, it throws
+        # before any kernel runs, and the device stays usable.
+        @test_throws ArgumentError scan_moments_gpu(
+            plan,
+            angles;
+            method=:gemm,
+            fallback_to_direct=false,
+        )
+        @test_throws ArgumentError scan_moments_gemm_gpu(plan, angles)
+        after_device = CUDA.@sync scan_moments_gpu(plan, angles)
+        @test Array(after_device) == direct
+        CUDA.unsafe_free!(after_device)
     end
 end
 
@@ -2719,13 +2814,13 @@ end
                         sprint(show, results[1]),
                     )
 
-                    # Direct scan moments must give the same ring.
-                    direct = _convolve_ring_stages(
+                    # GEMM scan moments must give the same ring.
+                    gemm = _convolve_ring_stages(
                         cp, geometry, active, angles, alm_gpu, prepared_blm,
-                        device_table, plan; l_tile=3, moment_method=:direct,
+                        device_table, plan; l_tile=3, moment_method=:gemm,
                     )
-                    push!(results, direct)
-                    @test Array(direct.accumulated) ≈
+                    push!(results, gemm)
+                    @test Array(gemm.accumulated) ≈
                         expected rtol=tolerance atol=tolerance
                 finally
                     for result in results
