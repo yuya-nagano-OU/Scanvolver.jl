@@ -116,7 +116,8 @@ end
 
 function process_ring!(writer, layout, context, cp, buffer, batches, plan, ring;
                        l_tile, max_l_tile, memory_fraction, count_fft, moment_method,
-                       rcond, unseen, map_precision, batch_callback, progress_callback)
+                       rcond, unseen, map_precision, batch_callback, progress_callback,
+                       pointing_error=nothing)
     T = typeof(plan.beta_max)
     started_ns = time_ns()
     geometry = ring_geometry(cp, ring)
@@ -126,7 +127,7 @@ function process_ring!(writer, layout, context, cp, buffer, batches, plan, ring;
     accumulators = CuArray{Complex{T},4}[]
     plan_cache = _SkyRingFFTPlanCache()
     try
-        active, angles = make_ring_angles(cp, geometry, buffer)
+        active, angles = make_ring_angles(cp, geometry, buffer; pointing_error)
         hits = ring_hit_count(buffer, ring)
         observed = check_beta(angles, plan, ring)
         if active === nothing
@@ -361,9 +362,11 @@ function run_rings(layout, cp, buffer, alm::PreparedAlm{T}, blm, batches, path, 
                    moment_method, map_precision, rcond, unseen, reclaim_interval,
                    sky_ids, metadata, batch_callback, progress_callback,
                    batch_size_setting="manual", spin_reduction::Symbol=:auto,
-                   reduce_spin::Bool=_resolve_spin_reduction(alm, spin_reduction)) where {T}
+                   reduce_spin::Bool=_resolve_spin_reduction(alm, spin_reduction),
+                   pointing_error::_BufferedPointingError=nothing) where {T}
+    _pointing_error_for_buffer(pointing_error,buffer)
     geometry_cp = _geometry_params(cp, blm)
-    plan = automatic_scan_plan(geometry_cp; beta_order, precision=T)
+    plan = _pointing_scan_plan(geometry_cp, pointing_error; beta_order, precision=T)
     table = build_wigner_chebyshev_table_cpu(geometry_cp, plan)
     fraction, count_fft = resolve_memory_fraction(memory_fraction)
     tile_cap = resolve_max_l_tile(max_l_tile, cp.lstop - cp.lstart + 1)
@@ -387,6 +390,7 @@ function run_rings(layout, cp, buffer, alm::PreparedAlm{T}, blm, batches, path, 
             attributes(file)["sky_ring_representation"] = reduce_spin ?
                 "independent_real_stokes" : "full_complex_0_plus2_minus2"
             blm isa PreparedHWPBlm && write_hwp_provenance(file, blm)
+            _write_pointing_error_provenance(file, pointing_error)
             next_ring = Threads.Atomic{Int}(1)
             failed = Threads.Atomic{Bool}(false)
             try
@@ -402,7 +406,8 @@ function run_rings(layout, cp, buffer, alm::PreparedAlm{T}, blm, batches, path, 
                                               ring_list[index]; l_tile, max_l_tile=tile_cap,
                                               memory_fraction=fraction, count_fft,
                                               moment_method, rcond, unseen,
-                                              map_precision, batch_callback, progress_callback)
+                                              map_precision, batch_callback, progress_callback,
+                                              pointing_error)
                                 processed += 1
                                 if reclaim_interval > 0 && processed % reclaim_interval == 0
                                     CUDA.synchronize()
@@ -458,6 +463,12 @@ out of memory, an automatic tile restarts that ring's tiles at half the width
 reality relations hold. `:on` requires them and `:off` selects the previous
 full-complex path. HDF5 attributes record the actual choice.
 
+Pass `pointing_error=PointingError(dx, dy)` to convolve at perturbed
+detector-frame attitudes while preserving nominal mapmaking pixels and
+polarization angles. The local beta interval expands to cover the error.
+Sample-dependent offsets must be bound to the buffer using
+`build_pointing_error_scan_buffer` or `align_pointing_error`.
+
 Callbacks run serially; batch_callback receives a borrowed, ring-local CPU
 array after writing it, before that ring is marked complete. No full map is
 allocated or returned. Returns the absolute output path.
@@ -470,6 +481,7 @@ function convolve_to_hdf5(cp::ConvolutionParams, buffer::RingScanBuffer,
                          memory_fraction=:auto, moment_method::Symbol=:gemm,
                          map_precision::Type=T, rcond::Real=1e-2, unseen::Real=NaN,
                          reclaim_interval::Integer=16, spin_reduction::Symbol=:auto,
+                         pointing_error::_BufferedPointingError=nothing,
                          sky_ids=string.(1:cp.numofsky), beam_ids=string.(1:cp.numofbeam),
                          metadata=Dict{String,Any}(), beam_metadata=Dict{String,Any}(),
                          batch_callback=nothing, progress_callback=nothing) where {T}
@@ -489,5 +501,6 @@ function convolve_to_hdf5(cp::ConvolutionParams, buffer::RingScanBuffer,
                      ring_list, device_list; beta_order, l_tile, max_l_tile, memory_fraction,
                      moment_method, map_precision, rcond, unseen, reclaim_interval, sky_ids,
                      metadata, batch_callback, progress_callback, spin_reduction, reduce_spin,
+                     pointing_error,
                      batch_size_setting=beam_batch_size === :auto ? "auto" : "manual")
 end

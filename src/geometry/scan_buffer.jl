@@ -112,6 +112,7 @@ function _sort_scan_by_pixel!(
     pixels::Vector{Int32},
     counts::Vector{Int},
     eta=nothing,
+    sample_indices=nothing,
 )
     bucket_count = length(counts)
     offsets = Vector{Int}(undef, bucket_count + 1)
@@ -140,6 +141,10 @@ function _sort_scan_by_pixel!(
                 psi[destination], psi[position]
             if eta !== nothing
                 eta[position], eta[destination] = eta[destination], eta[position]
+            end
+            if sample_indices !== nothing
+                sample_indices[position], sample_indices[destination] =
+                    sample_indices[destination], sample_indices[position]
             end
             pixels[position], pixels[destination] =
                 pixels[destination], pixels[position]
@@ -190,7 +195,10 @@ function build_ring_scan_buffer(
     capacity_hint::Union{Nothing,Integer}=nothing,
     progress_callback=nothing,
     hwp_phase_rad::Real=0.0,
+    _retained_indices::Union{Nothing,Vector{Int}}=nothing,
 )
+    _retained_indices === nothing || isempty(_retained_indices) ||
+        throw(ArgumentError("retained sample index array must start empty"))
     isfinite(hwp_phase_rad) || throw(ArgumentError("hwp_phase_rad must be finite"))
     isempty(rings) && throw(ArgumentError("rings must be non-empty"))
     first_ring = Int(first(rings))
@@ -241,13 +249,14 @@ function build_ring_scan_buffer(
             eta_store,
         )
         next_position = stored_samples + 1
-        @inbounds for sample_index in eachindex(phi, theta, psi)
+        @inbounds for (ordinal, sample_index) in enumerate(eachindex(phi, theta, psi))
             pixel = ang2pixRing(
                 cp.resol,
                 Float64(theta[sample_index]),
                 Float64(phi[sample_index]),
             )
             first_pixel <= pixel <= last_pixel || continue
+            _retained_indices === nothing || push!(_retained_indices, processed_samples + ordinal)
             phi_store[next_position] = Float64(phi[sample_index])
             theta_store[next_position] = Float64(theta[sample_index])
             psi_store[next_position] = Float64(psi[sample_index])
@@ -280,6 +289,7 @@ function build_ring_scan_buffer(
         pixel_store,
         counts,
         eta_store,
+        _retained_indices,
     )
 
     return RingScanBuffer(
@@ -325,7 +335,7 @@ function build_ring_scan_buffer(
 end
 
 """
-    make_ring_angles(cp, geometry, buffer) -> (active, angles)
+    make_ring_angles(cp, geometry, buffer; pointing_error=nothing) -> (active, angles)
 
 Read one ring out of a pixel-ordered scan buffer. Returns exactly what the
 time-stream method returns, in the same ascending order, so either can feed
@@ -333,13 +343,17 @@ the ring convolution: `(nothing, Angles[])` for a ring with no hits.
 
 Samples within a pixel come out in the buffer's order rather than in time
 order, which changes nothing downstream but does reorder the floating-point
-sums by a few ulp.
+sums by a few ulp. With a `PointingError`, the local Euler angles describe
+the true beam attitude while pixel membership and the mapmaking angles
+remain nominal.
 """
 function make_ring_angles(
     cp::ConvolutionParams,
     geometry::RingGeometry,
-    buffer::RingScanBuffer,
+    buffer::RingScanBuffer;
+    pointing_error::_BufferedPointingError=nothing,
 )
+    signal_error=_pointing_error_for_buffer(pointing_error,buffer)
     buffer.nside == cp.nside_output || throw(ArgumentError(
         "buffer was built at nside=$(buffer.nside); cp has " *
         "nside=$(cp.nside_output)",
@@ -362,17 +376,16 @@ function make_ring_angles(
         last_sample >= first_sample || continue
         span = first_sample:last_sample
         push!(positions, position)
-        push!(
-            angles,
-            Angles(
-                cp;
-                pix=pixel,
-                φ=buffer.phi[span],
-                θ=buffer.theta[span],
-                ψ=buffer.psi[span],
-                hwp_angle=cp.HWP ? buffer.hwp_angle[span] : nothing,
-            ),
+        angle = Angles(
+            cp;
+            pix=pixel,
+            φ=buffer.phi[span],
+            θ=buffer.theta[span],
+            ψ=buffer.psi[span],
+            hwp_angle=cp.HWP ? buffer.hwp_angle[span] : nothing,
         )
+        _apply_pointing_error!(angle, signal_error, span)
+        push!(angles, angle)
     end
     isempty(positions) && return nothing, Angles[]
     return ActiveRingPixels(positions, geometry.pixel_count), angles

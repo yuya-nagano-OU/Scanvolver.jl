@@ -5,6 +5,8 @@ Per-sample local Euler angles for one HEALPix pixel. The pointing vectors
 `φ`, `θ`, and `ψ` must have equal lengths. With `cp.HWP`, provide measured
 `hwp_angle` samples or absolute `time_array` samples. Generated phases include
 `hwp_phase_rad`; explicit angles are used as supplied modulo 2π.
+The local Euler angles α, β, γ describe the signal attitude. The ψ field
+retains the nominal polarization angle used by mapmaking.
 """
 mutable struct Angles
     θ_pix::Float64

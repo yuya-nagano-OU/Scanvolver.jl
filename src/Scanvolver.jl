@@ -33,6 +33,7 @@ include("sky_ring/sky_ring.jl")
 include("sky_ring/active_pixels.jl")
 include("convolution/spin_reduction.jl")
 include("geometry/ring_geometry.jl")
+include("systematics/pointing_error.jl")
 include("geometry/scan_buffer.jl")
 include("convolution/memory_model.jl")
 include("convolution/contraction.jl")
@@ -69,6 +70,8 @@ export free_active_sky_ring!
 export RingGeometry, ring_geometry, ring_pixel_range, ring_count
 export make_ring_angles
 export RingScanBuffer, build_ring_scan_buffer
+export PointingError, AlignedPointingError, align_pointing_error
+export build_pointing_error_scan_buffer, pointing_error_beta_max
 export ring_scan_buffer_bytes, ring_hit_count
 export accumulate_convolution_tile_gemm_gpu!
 export ring_memory_bytes, max_indexable_l_tile, streamed_tile_bytes
