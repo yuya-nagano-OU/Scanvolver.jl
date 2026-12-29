@@ -94,13 +94,36 @@ for example `cfg["convolution"]["kappa"] = 16`.
 One HWP response applies to all detectors. Detector-specific HWP tables and
 detector noise are not supported.
 
+For pointing systematics, `[systematics.pointing_error]` gives shared
+detector-frame offsets and Gaussian jitter settings, with optional
+`[detector.pointing_error]` overrides. The GPU regenerates the error from the
+seed, stable detector name and mission sample index. The coverage prepass also measures the
+maximum perturbed relative angle. It determines the Wigner interval and
+selects Fourier and Chebyshev orders within the conservative memory
+reservation. See [instrument systematics](systematics.md).
+The `[systematics.gain_error]` table sets fractional signal gain errors,
+including common or differential analyzer gains with time variation.
+
+The `[systematics.polarization_angle_error]` table sets a constant error of the
+analyzer angle, `angle_rad`, in radians (default 0). A
+`[detector.polarization_angle_error]` table overrides it for one detector. The
+error rotates only the polarization response of the beam: the pointing, the beam
+shape and the intensity response do not change, and the map is still solved with
+the nominal angle. With `polarization_angle_output = "delta"` in
+`[convolution]`, the maps contain only the change caused by the error; the
+default `"signal"` gives the full signal. See
+[Polarization angle error on the GPU](@ref) for the sign convention and the
+combination with a HWP.
+
 ## Planning, checkpoints and several GPUs
 
 [`plan_pointing_convolution`](@ref) chooses `l_tile`, sky batch, pixel blocks,
-time-chunk capacity, ring bands and workspace within a GPU memory budget, keeping
-`kappa`, `beta_order`, precision, beam truncation and the HWP model as
-configured. Explicit positive values fix a parameter; impossible requests are
-rejected rather than silently degraded.
+time-chunk capacity, ring bands and workspace within a GPU memory budget.
+Precision, beam truncation and the HWP model follow the configuration. For
+pointing-error runs, the configured `kappa` and `beta_order` are lower bounds
+(or `"auto"`); the measured interval determines the final numerical orders.
+Explicit positive execution parameters fix their value; impossible requests
+are rejected rather than silently degraded.
 
 Output is written per pixel block with verified integer hit counts from an
 independent prepass. To resume an interrupted run from its committed blocks,

@@ -107,10 +107,13 @@ Keep the hit pixels of a sky tile from [`build_sky_ring_gpu`](@ref). `active` is
 If `active.complete` is true, `sky_ring` itself is returned without a copy. Release the
 result with [`free_active_sky_ring!`](@ref), which handles both cases.
 """
-function select_active_sky_ring_gpu(
-    sky_ring::CuArray{Complex{T},3},
+select_active_sky_ring_gpu(sky_ring::CuArray{Complex{T},3}, active::ActiveRingPixels) where {T<:_HARMONIC_PRECISIONS} =
+    _select_active_sky_ring_values(sky_ring, active)
+
+function _select_active_sky_ring_values(
+    sky_ring::CuArray{T,3},
     active::ActiveRingPixels,
-) where {T<:_HARMONIC_PRECISIONS}
+) where {T}
     CUDA.functional() || throw(ArgumentError(
         "CUDA.jl is loaded but no functional GPU is available",
     ))
@@ -136,7 +139,7 @@ function select_active_sky_ring_gpu(
     ))
 
     gathered = CUDA.zeros(
-        Complex{T},
+        T,
         sky_count,
         term_count,
         active.active_count,

@@ -27,9 +27,9 @@ mutable struct PreparedBeamCache
     precision::DataType
     pair_mode::Symbol
     budget::Int
-    values::Dict{Int,Any}
-    order::Vector{Int}
-    sizes::Dict{Int,Int}
+    values::Dict{Tuple{Int,Float64},Any}
+    order::Vector{Tuple{Int,Float64}}
+    sizes::Dict{Tuple{Int,Float64},Int}
     bytes::Int
     peak_bytes::Int
     peak_live_bytes::Int
@@ -39,7 +39,7 @@ mutable struct PreparedBeamCache
 end
 function PreparedBeamCache(bank,cp,cfg;precision=Float64,budget=256<<20)
     budget>=0 || throw(ArgumentError("beam cache budget must be nonnegative"))
-    PreparedBeamCache(bank,cp,cfg,precision,detector_pair_mode(cfg),Int(budget),Dict{Int,Any}(),Int[],Dict{Int,Int}(),0,0,0,0,0,0)
+    PreparedBeamCache(bank,cp,cfg,precision,detector_pair_mode(cfg),Int(budget),Dict{Tuple{Int,Float64},Any}(),Tuple{Int,Float64}[],Dict{Tuple{Int,Float64},Int}(),0,0,0,0,0,0)
 end
 _nonzero_components(beam::PreparedBlm) =
     [any(blocks->any(block->any(!iszero,block),blocks),beam.slices)]
@@ -63,20 +63,22 @@ function prepare_pair_channels(cache,raw)
      intensity_active=_nonzero_components(split[1].blm),
      polarization_active=_nonzero_components(split[2].blm))
 end
-function _get_beam_value!(cache::PreparedBeamCache,index::Integer)
+function _get_beam_value!(cache::PreparedBeamCache,key::Tuple{Int,Float64})
+    index,angle=key
     bank=cache.bank
     1<=index<=bank.nbeam || throw(BoundsError(1:bank.nbeam,index))
     assert_unchanged(bank)
-    if haskey(cache.values,index)
+    if haskey(cache.values,key)
         cache.hits+=1
-        deleteat!(cache.order,findfirst(==(index),cache.order));push!(cache.order,index)
-        return cache.values[index]
+        deleteat!(cache.order,findfirst(==(key),cache.order));push!(cache.order,key)
+        return cache.values[key]
     end
     raw=h5open(bank.path,"r") do f;f["blm_teb"][:,:,index];end
     assert_unchanged(bank)
     all(isfinite,raw) || throw(ArgumentError("beam coefficients must be finite"))
     cache.reads+=1;cache.max_input_bytes=max(cache.max_input_bytes,sizeof(raw))
-    packed=permutedims(raw,(2,1))
+    packed=Scanvolver._polarization_angle_beam(permutedims(raw,(2,1)),angle;
+        delta=Scanvolver._polarization_angle_delta_output(cache.cfg))
     value=cache.pair_mode===:none ? prepare_detector_beam(cache.cp,packed,cache.cfg;precision=cache.precision) :
                                   prepare_pair_channels(cache,packed)
     bytes=Base.summarysize(value)
@@ -86,18 +88,20 @@ function _get_beam_value!(cache::PreparedBeamCache,index::Integer)
         cache.bytes-=pop!(cache.sizes,evicted);delete!(cache.values,evicted)
     end
     if bytes<=cache.budget
-        cache.values[index]=value;cache.sizes[index]=bytes;push!(cache.order,index);cache.bytes+=bytes
+        cache.values[key]=value;cache.sizes[key]=bytes;push!(cache.order,key);cache.bytes+=bytes
         cache.peak_bytes=max(cache.peak_bytes,cache.bytes)
     end
     value
 end
-function get_beam!(cache::PreparedBeamCache,index::Integer)
-    value=_get_beam_value!(cache,index)
+get_beam!(cache::PreparedBeamCache,index::Integer)=get_beam!(cache,(Int(index),0.0))
+function get_beam!(cache::PreparedBeamCache,key::Tuple{Int,Float64})
+    value=_get_beam_value!(cache,key)
     cache.pair_mode===:none ? value : value.intensity
 end
-function get_pair_beams!(cache::PreparedBeamCache,index::Integer)
+get_pair_beams!(cache::PreparedBeamCache,index::Integer)=get_pair_beams!(cache,(Int(index),0.0))
+function get_pair_beams!(cache::PreparedBeamCache,key::Tuple{Int,Float64})
     cache.pair_mode===:none && throw(ArgumentError("detector pair mode is disabled"))
-    _get_beam_value!(cache,index)
+    _get_beam_value!(cache,key)
 end
 cache_summary(c)=Dict("budget_bytes"=>c.budget,"peak_cached_object_bytes"=>c.peak_bytes,
     "peak_live_prepared_object_bytes"=>c.peak_live_bytes,"max_input_array_bytes"=>c.max_input_bytes,

@@ -147,6 +147,7 @@ need to tune the tile width by hand.
 | `beta_order` | `8` | Chebyshev order used for the automatic small-angle Wigner representation. |
 | `l_tile` | `:auto` | Multipole tile width. `:auto` chooses the widest tile allowed by the memory budget. |
 | `max_l_tile` | `:auto` | Upper limit on the automatically selected tile width. `:auto` is 8: wider tiles measured no faster (see below). |
+| `spin_reduction` | `:auto` | Use independent real Stokes sky modes when the exact reality conditions hold. `:on` requires them; `:off` selects the full-complex path. See [spin reduction](spin_reduction.md). |
 | `memory_fraction` | `:auto` | `:auto` counts the cuFFT workspace of each ring in the tile size and uses 95% of the available GPU memory. A number in `(0, 1]` is the fraction the explicit tile buffers may take, with the cuFFT workspace left to the remainder. |
 | `moment_method` | `:gemm` | GPU scan-moment implementation. The production default is `:gemm`; `:direct` is also available. |
 | `map_precision` | input precision | Element type of the output map, either `Float32` or `Float64`. Compute precision comes from the prepared inputs. |

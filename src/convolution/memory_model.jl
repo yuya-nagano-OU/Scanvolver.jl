@@ -1,6 +1,7 @@
 """
     ring_memory_bytes(cp, ring_pixel_count, active_count, l_tile;
-                      precision=Float64, complete_ring=false) -> NamedTuple
+                      precision=Float64, complete_ring=false,
+                      spin_reduction=false) -> NamedTuple
 
 GPU memory in bytes for one ring of `ring_pixel_count` pixels, `active_count` of them hit,
 with `l_tile` multipoles processed together. Set `complete_ring=true` when every pixel is
@@ -8,12 +9,16 @@ hit.
 
 - `ringd_plan`, `ringd`, `accumulated`: arrays kept for the whole ring; their sum is
   `persistent`.
-- `effective_kernel`, `beam_workspace`, `effective_beam`, `sky_ring`, `active_sky_ring`:
-  arrays of one `l` tile; `tile_peak` is the largest amount in use at once.
+- `effective_kernel`, `beam_workspace`, `effective_beam`, `sky_ring`, `active_sky_ring`,
+  `sky_fft`, `contraction_workspace`: arrays of one `l` tile; `tile_peak` is the largest amount in use at once.
 - `total = persistent + tile_peak`.
 
 The scan moments ([`scan_moments_gemm_memory_bytes`](@ref)) and the workspace of the
 Fourier transform ([`sky_ring_fft_workspace_bytes`](@ref)) are not included.
+
+Set `spin_reduction=true` for the memory of the reduced representation described in
+[Real Stokes spin reduction](@ref). `sky_fft` and `contraction_workspace` are its
+temporary arrays.
 """
 function ring_memory_bytes(
     cp::ConvolutionParams,
@@ -22,6 +27,7 @@ function ring_memory_bytes(
     l_tile::Integer;
     precision::Type=Float64,
     complete_ring::Bool=false,
+    spin_reduction::Bool=false,
 )
     precision in (Float32, Float64) || throw(ArgumentError(
         "precision must be Float32 or Float64, got $precision",
@@ -72,14 +78,19 @@ function ring_memory_bytes(
     effective_beam = term_count * beams * Int128(actives) * 2 * complex_bytes
     beam_workspace = max(packed_blm, beam_matrices + gemm_output)
 
-    sky_ring = skies * term_count * Int128(ring_pixels) * complex_bytes
+    sky_bytes = spin_reduction ? real_bytes : complex_bytes
+    sky_ring = skies * term_count * Int128(ring_pixels) * sky_bytes
     active_sky_ring = complete_ring ?
         Int128(0) :
-        skies * term_count * Int128(actives) * complex_bytes
+        skies * term_count * Int128(actives) * sky_bytes
 
+    sky_fft = spin_reduction ?
+        skies * (3Int128(Mmax)+2) * tile * Int128(ring_pixels) * complex_bytes : Int128(0)
+    contraction_workspace = spin_reduction ?
+        skies * beams * Int128(actives) * complex_bytes : Int128(0)
     build_peak = effective_kernel + beam_workspace + effective_beam
-    contract_peak = effective_beam + sky_ring + active_sky_ring
-    tile_peak = max(build_peak, contract_peak)
+    contract_peak = effective_beam + sky_ring + active_sky_ring + contraction_workspace
+    tile_peak = max(build_peak, contract_peak, sky_fft + sky_ring)
 
     return (
         ringd_plan=ringd_plan,
@@ -91,6 +102,8 @@ function ring_memory_bytes(
         effective_beam=effective_beam,
         sky_ring=sky_ring,
         active_sky_ring=active_sky_ring,
+        sky_fft=sky_fft,
+        contraction_workspace=contraction_workspace,
         tile_peak=tile_peak,
         total=persistent + tile_peak,
     )
@@ -142,9 +155,10 @@ ringD, the accumulators, the uploaded inputs and the workspace of the Fourier tr
 are not included.
 """
 function streamed_tile_bytes(cp, ring_pixels, active_pixels, tile;
-                             precision=Float32, complete_ring=false)
+                             precision=Float32, complete_ring=false,
+                             spin_reduction::Bool=false)
     sizes = ring_memory_bytes(cp, ring_pixels, active_pixels, tile;
-                              precision, complete_ring)
+                              precision, complete_ring, spin_reduction)
     bytes = Int128(sizeof(Complex{precision}))
     modes = Int128(2calc_Mmax(cp, cp.lstop) + 1)
     delta = Int128(2cp.κ + 1)
@@ -153,7 +167,9 @@ function streamed_tile_bytes(cp, ring_pixels, active_pixels, tile;
     matrices = 3 * beams * delta * modes * tile * bytes
     gemm = 3 * beams * Int128(active_pixels) * modes * tile * bytes
     beam_peak = max(packed + matrices, matrices + gemm + sizes.effective_beam)
-    return sizes.effective_kernel + sizes.sky_ring + sizes.active_sky_ring + beam_peak
+    contract_peak = sizes.effective_beam + sizes.contraction_workspace
+    return max(sizes.sky_fft + sizes.sky_ring,
+        sizes.effective_kernel + sizes.sky_ring + sizes.active_sky_ring + max(beam_peak, contract_peak))
 end
 
 # What `memory_fraction=:auto` leaves unused: the explicit buffers and the cuFFT
@@ -209,12 +225,13 @@ function sky_ring_fft_workspace_bytes(precision::Type, sky_count::Integer,
 end
 
 function select_tile(cp_batch, geometry, active, T, l_tile, max_l_tile, fraction;
-                     count_fft::Bool=false)
+                     count_fft::Bool=false, spin_reduction::Bool=false)
     unit = streamed_tile_bytes(cp_batch, geometry.pixel_count, length(active), 1;
-                               precision=T, complete_ring=active.complete)
+                               precision=T, complete_ring=active.complete, spin_reduction)
     budget = floor(Int128, fraction * Float64(_available_device_bytes()))
     if count_fft
-        terms = 3 * (2 * calc_Mmax(cp_batch, cp_batch.lstop) + 1)
+        Mmax = calc_Mmax(cp_batch, cp_batch.lstop)
+        terms = spin_reduction ? 3 * Mmax + 2 : 3 * (2 * Mmax + 1)
         unit += sky_ring_fft_workspace_bytes(T, cp_batch.numofsky, terms, geometry.pixel_count)
         budget -= _CUFFT_PLAN_OVERHEAD_BYTES
     end
@@ -230,14 +247,14 @@ function select_tile(cp_batch, geometry, active, T, l_tile, max_l_tile, fraction
 end
 
 """
-    resident_ring_bytes(cp, precision; beta_order=8, moment_count=1) -> Int128
+    resident_ring_bytes(cp, precision; beta_order=8, moment_count=1, spin_reduction=false) -> Int128
 
 GPU memory in bytes that [`convolve_to_hdf5`](@ref) keeps allocated while it works on the
 widest ring with all pixels hit: skies, Wigner table, ringD, scan moments and accumulators.
 `moment_count` is the number of HWP modulations of the beam, or 1 without a HWP.
 """
 function resident_ring_bytes(cp::ConvolutionParams, precision::Type; beta_order::Integer=8,
-                             moment_count::Integer=1)
+                             moment_count::Integer=1, spin_reduction::Bool=false)
     moment_count > 0 || throw(ArgumentError("moment_count must be positive"))
     pixels = 4 * cp.nside_output
     complex_bytes = Int128(2 * sizeof(precision))
@@ -247,7 +264,8 @@ function resident_ring_bytes(cp::ConvolutionParams, precision::Type; beta_order:
     delta_count = Int128(2 * cp.κ + 1)
     ring = ring_memory_bytes(cp, pixels, pixels, 1; precision)
     moments = Int128(2) * beta_order * delta_count * n_count * pixels * complex_bytes * moment_count
-    alm = Int128(2 * cp.lstop + 1) * 3 * cp.numofsky * l_count * complex_bytes
+    spin_count = spin_reduction ? 2 : 3
+    alm = Int128(2 * cp.lstop + 1) * spin_count * cp.numofsky * l_count * complex_bytes
     table = Int128(beta_order) * delta_count * n_count * l_count * sizeof(precision) +
             M_count * n_count * sizeof(Int32)
     return ring.persistent + moments + alm + table
@@ -255,7 +273,8 @@ end
 
 """
     plan_beam_batches(cp, precision; available_bytes, memory_fraction=:auto, l_tile=:auto,
-                      max_l_tile=:auto, beta_order=8, multiple=1, moment_count=1)
+                      max_l_tile=:auto, beta_order=8, multiple=1, moment_count=1,
+                      spin_reduction=false)
 
 Compute the beam batch size and `l` tile that [`convolve_to_hdf5`](@ref) chooses with
 `beam_batch_size=:auto`. No GPU is needed.
@@ -266,6 +285,8 @@ Compute the beam batch size and `l` tile that [`convolve_to_hdf5`](@ref) chooses
 - `multiple`: make the batch size a multiple of this number, for example the number of
   detectors in a group.
 - `moment_count`: as in [`resident_ring_bytes`](@ref).
+- `spin_reduction`: whether the run uses the reduced representation described in
+  [Real Stokes spin reduction](@ref).
 
 The plan is made for the widest ring with all pixels hit. It uses batches of about 20
 beams, or fewer if they do not fit, and tiles of up to 8 multipoles.
@@ -278,7 +299,7 @@ function plan_beam_batches(cp::ConvolutionParams, precision::Type;
                            available_bytes::Integer, memory_fraction=:auto,
                            l_tile=:auto, max_l_tile=:auto,
                            beta_order::Integer=8, multiple::Integer=1,
-                           moment_count::Integer=1)
+                           moment_count::Integer=1, spin_reduction::Bool=false)
     precision in (Float32, Float64) || throw(ArgumentError(
         "precision must be Float32 or Float64, got $precision"))
     fraction, count_fft = resolve_memory_fraction(memory_fraction)
@@ -289,7 +310,7 @@ function plan_beam_batches(cp::ConvolutionParams, precision::Type;
 
     pixels = 4 * cp.nside_output
     l_count = cp.lstop - cp.lstart + 1
-    resident = resident_ring_bytes(cp, precision; beta_order, moment_count)
+    resident = resident_ring_bytes(cp, precision; beta_order, moment_count, spin_reduction)
     budget = floor(Int128, fraction * Float64(max(Int128(available_bytes) - resident, 0)))
     count_fft && (budget -= _CUFFT_PLAN_OVERHEAD_BYTES)
 
@@ -298,8 +319,11 @@ function plan_beam_batches(cp::ConvolutionParams, precision::Type;
     best = nothing
     for batch_size in preferred:-multiple:multiple
         cp_batch = ConvolutionParams(cp; numofbeam=batch_size)
-        unit = streamed_tile_bytes(cp_batch, pixels, pixels, 1; precision)
-        count_fft && (unit += ring_memory_bytes(cp_batch, pixels, pixels, 1; precision).sky_ring)
+        unit = streamed_tile_bytes(cp_batch, pixels, pixels, 1; precision, spin_reduction)
+        if count_fft
+            sizes = ring_memory_bytes(cp_batch, pixels, pixels, 1; precision, spin_reduction)
+            unit += spin_reduction ? sizes.sky_fft : sizes.sky_ring
+        end
         ceiling = min(l_count, max_indexable_l_tile(cp_batch, pixels))
         width = l_tile === :auto ?
             Int(min(Int128(min(ceiling, tile_cap)), max(budget, 0) ÷ unit)) :

@@ -21,6 +21,16 @@ function merge_pointing_shards(paths,output_dir;resume::Bool=false,sky_batch_siz
         bytes2hex(sha256(provenance))==fingerprint || throw(ArgumentError("invalid shard provenance digest"))
         block_array=read(firstfile["pixel_blocks"]);nblocks=size(block_array,1)
         recorded=TOML.parse(provenance)
+        science=read_pointing_science(firstfile)
+        gain_metadata=Scanvolver._read_gain_run_metadata(firstfile)
+        angle_metadata=Scanvolver._read_polarization_angle_metadata(firstfile)
+        # Independent shard prepasses must resolve to the same guarded
+        # interval and numerical orders. Measured maxima may differ by tiny
+        # device roundoff within that interval.
+        function science_controls(value)
+            value===nothing && return nothing
+            return Dict(key=>val for (key,val) in value if key!="observed_beta_max")
+        end
         expected_layout=permutedims(reduce(hcat,Int.(b) for b in recorded["blocks"]))
         block_array==expected_layout || throw(ArgumentError("block layout does not match provenance"))
         blocks=[(first_ring=b[1],last_ring=b[2],first_pixel=b[3],last_pixel=b[4]) for b in eachrow(block_array)]
@@ -31,6 +41,12 @@ function merge_pointing_shards(paths,output_dir;resume::Bool=false,sky_batch_siz
         for (i,file) in enumerate(files)
             a=HDF5.attributes(file)
             read(a["run_fingerprint"])==fingerprint && read(a["provenance_toml"])==provenance || throw(ArgumentError("shards have different inputs, config, source or block plan"))
+            Scanvolver._read_gain_run_metadata(file)==gain_metadata ||
+                throw(ArgumentError("shards used different gain models"))
+            Scanvolver._read_polarization_angle_metadata(file)==angle_metadata ||
+                throw(ArgumentError("shards used different polarization angle errors"))
+            science_controls(read_pointing_science(file))==science_controls(science) ||
+                throw(ArgumentError("shards used different measured pointing intervals or numerical orders"))
             read(file["pixel_blocks"])==block_array || throw(ArgumentError("shard block layout differs"))
             only(read(file["run_state"])) in (1,2,3) || throw(ArgumentError("cannot merge a running shard"))
             done=read(file["block_completed"])
@@ -65,6 +81,11 @@ function merge_pointing_shards(paths,output_dir;resume::Bool=false,sky_batch_siz
             disk.sufficient || throw(Scanvolver.InsufficientDiskSpaceError(disk))
         end
         mkpath(output_dir)
+        if resume
+            saved=read_checkpoint_plan(target)
+            science_controls(saved.science)==science_controls(science) ||
+                throw(ArgumentError("merged checkpoint used different measured pointing parameters"))
+        end
         writer=open_checkpoint(target,np,nd,ns,blocks,fingerprint,provenance;resume,verify_hits)
         writer.state[1]=UInt8(0);done=read(writer.done);resumed=count(==(1),done)
         if verify_hits
@@ -145,6 +166,16 @@ function merge_pointing_shards(paths,output_dir;resume::Bool=false,sky_batch_siz
             "run_fingerprint"=>fingerprint,"num_skies"=>ns,"counts"=>Dict("selected_hits"=>selected),
             "completed_blocks"=>count(==(1),read(writer.done)),"planned_blocks"=>nblocks,"resumed_blocks"=>resumed,"shards"=>paths,"wall_seconds"=>time()-started,
             "disk_space"=>disk===nothing ? Dict("checked"=>false) : Scanvolver.disk_space_summary(disk))
+        if science!==nothing
+            summary["pointing_science"]=science
+            summary["beta_max"]=science["beta_max"]
+            summary["kappa"]=science["kappa"]
+            summary["beta_order"]=science["beta_order"]
+        end
+        pointing_metadata=Scanvolver._read_pointing_error_run_metadata(firstfile)
+        pointing_metadata===nothing || (summary["pointing_error"]=pointing_metadata)
+        gain_metadata===nothing || (summary["gain_error"]=gain_metadata)
+        angle_metadata===nothing || (summary["polarization_angle_error"]=angle_metadata)
         open(io->TOML.print(io,summary;sorted=true),summary_path,"w")
         finished=true;return summary
     finally

@@ -142,11 +142,12 @@ function prepare_hwp_blm(cp::ConvolutionParams, blms::AbstractVector;
                          mueller=nothing, mueller_0f=nothing,
                          mueller_2f=nothing, mueller_4f=nothing,
                          input_basis::Symbol=:teb, precision::Type=Float64,
-                         lowell_hwp::Symbol=:shifted, detector_pair::Symbol=:none)
+                         lowell_hwp::Symbol=:shifted, detector_pair::Symbol=:none,
+                         include_constant::Bool=false)
     cp.HWP || throw(ArgumentError("prepare_hwp_blm requires HWP=true"))
     detector_pair === :none || return _prepare_detector_pair(
         cp, blms; detector_pair, input_basis, precision, mueller,
-        mueller_0f, mueller_2f, mueller_4f, lowell_hwp)
+        mueller_0f, mueller_2f, mueller_4f, lowell_hwp, include_constant)
     lowell_hwp in (:shifted, :full_sum) ||
         throw(ArgumentError("lowell_hwp must be :shifted or :full_sum"))
     if mueller_0f === nothing && mueller_2f === nothing && mueller_4f === nothing
@@ -207,7 +208,7 @@ function prepare_hwp_blm(cp::ConvolutionParams, blms::AbstractVector;
     end
     active = [j for j in eachindex(slices)
               if any(block -> any(x -> any(!iszero, x), block), slices[j])]
-    isempty(active) && push!(active, 1)
+    (isempty(active) || (include_constant && first(active)!=1)) && pushfirst!(active, 1)
     components = [PreparedBlm{T}(slices[j], cp.lstart, cp.lstop, cp.lmax,
                                 effective_bnmax, cp.numofbeam) for j in active]
     return PreparedHWPBlm{T}(components, collect(_HWP_MODES)[active], M, table, lowell_hwp,

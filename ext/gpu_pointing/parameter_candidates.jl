@@ -49,7 +49,7 @@ function partition_counts(starts,npix,bands,cap)
 end
 
 function choose_execution_parameters(cp,mp,nsky;budget_bytes,nsamples,group_count=1,
-        mode_limit=1,precision=Float64,hwp=false,moment_buffers=1,group_moment_buffers=0,
+        mode_limit=1,precision=Float64,hwp=false,moment_buffers=1,group_moment_buffers=0,gain_channels=0,
         l_tile=:auto,max_l_tile=64,sky_batch_size=:auto,max_sky_batch_size=8,
         chunk_capacity=:auto,max_chunk_capacity=1<<18,band_rings=:auto,max_band_rings=16,
         coverage_block=:auto,workspace_limit=:auto,max_workspace_limit=512<<20,
@@ -81,7 +81,7 @@ function choose_execution_parameters(cp,mp,nsky;budget_bytes,nsamples,group_coun
     for batch in skies,tile in tiles,chunk in chunks
         active_cp=ConvolutionParams(cp;numofsky=batch)
         kwargs=(;chunk_capacity=chunk,workspace_limit=Int(workspace),reserve=Int(reserve),precision,hwp,
-                  moment_buffers,group_moment_buffers,verify_hits=true,plan_cache_budget)
+                  moment_buffers,group_moment_buffers,gain_channels,verify_hits=true,plan_cache_budget)
         minimum=payload_estimate(active_cp,mp,1;l_tile=tile,kwargs...).total
         minimum_bytes=minimum_bytes===nothing ? minimum : min(minimum_bytes,minimum)
         cap=candidate_pixel_cap(active_cp,mp,upper,tile,budget;kwargs...)
@@ -106,10 +106,10 @@ function choose_execution_parameters(cp,mp,nsky;budget_bytes,nsamples,group_coun
     best===nothing && throw(ArgumentError("no feasible execution plan: candidates require at least $minimum_bytes estimated device bytes; budget is $budget"))
     work=plan_pixel_blocks(best.cp,mp;band_rings=best.band_rings,max_pixels=best.max_pixels,budget_bytes=budget,
         chunk_capacity=best.chunk_capacity,l_tile=best.l_tile,workspace_limit=Int(workspace),reserve=Int(reserve),precision,hwp,
-        moment_buffers,group_moment_buffers,verify_hits=true,plan_cache_budget)
+        moment_buffers,group_moment_buffers,gain_channels,verify_hits=true,plan_cache_budget)
     estimate=payload_estimate(best.cp,mp,maximum(b.last_pixel-b.first_pixel+1 for b in work.blocks);
         chunk_capacity=best.chunk_capacity,l_tile=work.l_tile,workspace_limit=Int(workspace),reserve=Int(reserve),precision,hwp,
-        moment_buffers,group_moment_buffers,verify_hits=true,plan_cache_budget)
+        moment_buffers,group_moment_buffers,gain_channels,verify_hits=true,plan_cache_budget)
     (;work,cp=best.cp,sky_batch_size=best.sky_batch_size,l_tile=work.l_tile,chunk_capacity=best.chunk_capacity,
      band_rings=best.band_rings,coverage_block=coverage,workspace_limit=Int(workspace),estimate,
      proxy=best.proxy,proxy_counts=best.counts,feasible_candidates=feasible,

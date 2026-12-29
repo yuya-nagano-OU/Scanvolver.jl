@@ -25,6 +25,8 @@ makedocs(
             "On-the-fly pointing" => "man/gpu_pointing.md",
             "Inputs and conventions" => "man/inputs.md",
             "HWP convolution" => "man/hwp_convolution.md",
+            "Real Stokes spin reduction" => "man/spin_reduction.md",
+            "Instrument systematics" => "man/systematics.md",
             "Skies and detectors" => "man/detectors.md",
             "Matched Q/U detector pairs" => "man/detector_pairs.md",
             "Choosing kappa" => "man/kappa_estimation.md",

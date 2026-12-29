@@ -54,13 +54,23 @@ end
 
 function save_coverage(path,table)
     ispath(path) && error("refusing overwrite $path")
-    h5open(path,"w") do f
-        f["minimum_pixel"]=table.minimum_pixel;f["maximum_pixel"]=table.maximum_pixel
-        if !isempty(table.expected_hits)
-            f["pixel_block_ends"]=table.pixel_block_ends;f["expected_hits"]=table.expected_hits
+    temp,io=mktemp(dirname(path);cleanup=false);close(io)
+    try
+        h5open(temp,"w") do f
+            f["minimum_pixel"]=table.minimum_pixel;f["maximum_pixel"]=table.maximum_pixel
+            if !isempty(table.expected_hits)
+                f["pixel_block_ends"]=table.pixel_block_ends;f["expected_hits"]=table.expected_hits
+            end
+            a=HDF5.attributes(f);a["block_size"]=table.block_size
+            a["signature"]=sprint(io->TOML.print(io,table.signature))
+            if table.observed_beta_max!==nothing
+                a["observed_beta_max"]=table.observed_beta_max
+                a["measurement_fingerprint"]=table.measurement_fingerprint
+            end
         end
-        a=HDF5.attributes(f);a["block_size"]=table.block_size
-        a["signature"]=sprint(io->TOML.print(io,table.signature))
+        mv(temp,path;force=false)
+    finally
+        ispath(temp) && rm(temp)
     end
 end
 
@@ -69,7 +79,9 @@ function load_coverage(path)
         a=HDF5.attributes(f)
         ends=haskey(f,"pixel_block_ends") ? read(f["pixel_block_ends"]) : Int32[]
         hits=haskey(f,"expected_hits") ? read(f["expected_hits"]) : Int64[]
-        CoverageTable(TOML.parse(read(a["signature"])),Int(read(a["block_size"])),read(f["minimum_pixel"]),read(f["maximum_pixel"]),ends,hits)
+        observed=haskey(a,"observed_beta_max") ? Float64(read(a["observed_beta_max"])) : nothing
+        measurement=haskey(a,"measurement_fingerprint") ? String(read(a["measurement_fingerprint"])) : nothing
+        CoverageTable(TOML.parse(read(a["signature"])),Int(read(a["block_size"])),read(f["minimum_pixel"]),read(f["maximum_pixel"]),ends,hits,observed,measurement)
     end
 end
 
@@ -167,7 +179,7 @@ function convolve_case(args...;kwargs...)
 end
 
 function detector_groups(order,beam_indices,group_beams)
-    groups=Vector{Int}[];by_beam=Dict{Int,Int}()
+    groups=Vector{Int}[];by_beam=Dict{eltype(beam_indices),Int}()
     for detector in order
         key=beam_indices[detector]
         if group_beams && haskey(by_beam,key)
@@ -220,27 +232,51 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     !resume && any(ispath,(target,summary_path)) && throw(ArgumentError("output exists; use explicit resume"))
     band_limit>=0 || throw(ArgumentError("band_limit must be nonnegative"))
     previous=CUDA.device();CUDA.device!(device)
-    (;h,c,dets,ndet,T,use_hwp,weights,bank,sky_cache,observations,beam_bank,nsky,batch_size,physical_cp,beam_indices,groups,mode_limit,group_moment_buffers,moment_buffers,beam_cache,cp,mp)=prepare_case_problem(cfg,input_dir;sky_batch_size,group_beams,detector_order,beam_cache_budget,sky_cache_budget)
+    (;h,c,dets,ndet,T,use_hwp,weights,bank,sky_cache,observations,beam_bank,nsky,batch_size,physical_cp,beam_indices,beam_keys,polarization_angles,groups,mode_limit,group_moment_buffers,moment_buffers,beam_cache,cp,mp,pointing_errors,gain_errors,gain_delta,gain_channels,pointing_error_max,requested_cp,requested_order,pointing_atol,pointing_reservation,reference,reference_science)=prepare_case_problem(cfg,input_dir;sky_batch_size,group_beams,detector_order,beam_cache_budget,sky_cache_budget)
     pair_mode=detector_pair_mode(cfg)
     pair_phase=pair_mode===:upair ? (use_hwp ? -im : im) : 1
     available_budget=floor(Int,0.8*SV._available_device_bytes())
     device_budget_bytes=device_budget_bytes>0 ? min(device_budget_bytes,available_budget) : available_budget
+    saved_science=nothing
+    reserved_cp,reserved_mp=cp,mp
     if resume
         # Free memory may differ from the initial run. Replanning can change
         # block identities and invalidate otherwise compatible checkpoints.
         # Keep the saved partition/tile; reject a budget that cannot hold it.
         saved=read_checkpoint_plan(target)
+        saved_science=saved.science
+        if reference_science!==nothing
+            saved.committed==0 || saved_science!==nothing ||
+                throw(ArgumentError("committed checkpoint lacks its reference pointing plan"))
+            saved_science===nothing || saved_science==reference_science ||
+                throw(ArgumentError("checkpoint reference pointing plan differs"))
+        end
+        if pointing_reservation!==nothing
+            saved.committed==0 || saved_science!==nothing ||
+                throw(ArgumentError("committed checkpoint lacks its measured pointing plan"))
+            if saved_science!==nothing
+                cp,mp,_=SV._restore_pointing_plan(requested_cp,requested_order,reserved_cp,reserved_mp,
+                                                  pointing_atol,saved_science)
+            end
+        end
         execution_plan===nothing || decode_execution_layout(execution_plan)==saved.blocks ||
             throw(ArgumentError("execution plan differs from the saved checkpoint layout"))
         work=restore_pixel_blocks(cp,mp,saved.blocks,saved.l_tile;budget_bytes=device_budget_bytes,
-                                  chunk_capacity,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true,plan_cache_budget)
+                                  chunk_capacity,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,gain_channels,verify_hits=true,plan_cache_budget)
+    elseif reference!==nothing
+        blocks=reference.blocks
+        execution_plan===nothing || decode_execution_layout(execution_plan)==blocks ||
+            throw(ArgumentError("execution layout differs from the reference pointing plan"))
+        work=restore_pixel_blocks(cp,mp,blocks,reference.l_tile;budget_bytes=device_budget_bytes,
+                                  chunk_capacity,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,gain_channels,verify_hits=true,plan_cache_budget)
+        work.max_pixels<=max_pixels || throw(ArgumentError("reference blocks exceed max_pixels"))
     elseif execution_plan!==nothing
         blocks=decode_execution_layout(execution_plan)
         work=restore_pixel_blocks(cp,mp,blocks,l_tile;budget_bytes=device_budget_bytes,
-                                  chunk_capacity,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true,plan_cache_budget)
+                                  chunk_capacity,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,gain_channels,verify_hits=true,plan_cache_budget)
     else
         work=plan_pixel_blocks(cp,mp;band_rings,max_pixels,budget_bytes=device_budget_bytes,
-                               chunk_capacity,l_tile,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,verify_hits=true,plan_cache_budget)
+                               chunk_capacity,l_tile,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,gain_channels,verify_hits=true,plan_cache_budget)
     end
     requested_l_tile=l_tile
     l_tile=work.l_tile
@@ -262,7 +298,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     end
     mkpath(output_dir)
     fingerprint_settings=pointing_fingerprint_settings(;selection,coverage_block,chunk_capacity,l_tile,batch_size,
-        detector_order,workspace_limit,group_beams,T,group_moment_buffers)
+        detector_order,workspace_limit,group_beams,T,group_moment_buffers,pointing_reservation,reference_science)
     fingerprint,provenance=run_fingerprint(cfg,input_dir,work.blocks,fingerprint_settings)
     execution_plan===nothing || fingerprint==execution_plan["run_fingerprint"] ||
         throw(ArgumentError("execution plan input, config, source or execution parameters changed; plan again before a new run"))
@@ -272,11 +308,23 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     writer=open_checkpoint(target,12h["nside"]^2,ndet,nsky,work.blocks,fingerprint,provenance;resume,verify_hits=true)
     file,ds,run_state=writer.file,writer.ds,writer.state
     done=read(writer.done)
+    gain_metadata=SV._gain_run_metadata(cfg,gain_errors)
+    angle_metadata=SV._polarization_angle_run_metadata(cfg,polarization_angles)
+    if resume
+        if any(==(1),done)
+            SV._read_gain_run_metadata(file)==gain_metadata ||
+                throw(ArgumentError("committed checkpoint has a different gain model"))
+        elseif gain_metadata!==nothing
+            SV._write_gain_run_metadata!(file,gain_metadata)
+        end
+        if any(==(1),done)
+            SV._read_polarization_angle_metadata(file)==angle_metadata ||
+                throw(ArgumentError("committed checkpoint has different polarization angle error"))
+        elseif angle_metadata!==nothing
+            SV._write_polarization_angle_metadata!(file,angle_metadata)
+        end
+    end
     run_state[1]=UInt8(0)
-    table=build_wigner_chebyshev_table_cpu(cp,mp)
-    device_table=upload_wigner_table_gpu(table)
-    rd=ringd_context(cp;precision=T)
-    context=(device=device,table=device_table,ringd=rd)
     grid=PixelGrid(h["nside"])
     plan_cache=DevicePlanCache(observations;coordinates=coordinate_system(cfg),max_chunk_samples=chunk_capacity,budget=plan_cache_budget)
     npix=12h["nside"]^2
@@ -296,20 +344,25 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     end
     HDF5.attributes(file)["coordinate_system"]=cfg["scan"]["output_coordinates"]
     HDF5.attributes(file)["scan_mode"]=cfg["scan"]["mode"]
+    if pointing_error_max>0
+        SV._write_pointing_error_run_metadata!(file,SV._pointing_error_run_metadata(cfg,pointing_errors,pointing_error_max))
+    end
+    gain_metadata===nothing || SV._write_gain_run_metadata!(file,gain_metadata)
+    angle_metadata===nothing || SV._write_polarization_angle_metadata!(file,angle_metadata)
     HDF5.attributes(file)["interpolation_anchors"]="analytic anchor pairs evaluated on GPU; no CPU anchor upload"
     HDF5.attributes(file)["weighted_rhs_convention"]=use_hwp ?
         "raw sum w*S, raw sum w*S*exp(2im*(psi+2eta)); eta in each detector beam focal plane" :
         "raw sum w*S, raw sum w*S*exp(2im*psi); HWP absent"
     HDF5.attributes(file)["hwp_enabled"]=use_hwp
     if use_hwp
-        SV.write_hwp_provenance(file,get_beam!(beam_cache,first(beam_indices)))
+        SV.write_hwp_provenance(file,get_beam!(beam_cache,first(beam_keys)))
         HDF5.attributes(file)["hwp_fourier_modes_scope"]="first detector; see detector_hwp_modes for all detectors"
     end
     # Variable-length HDF5 strings use a shared heap. Rewriting the same
     # metadata in every block can invalidate already committed metadata when
     # a process is killed before the heap updates reach disk. Modes depend
     # only on the configured beam/HWP, so write them once before any blocks.
-    file["detector_hwp_modes"]=[join(string.(use_hwp ? get_beam!(beam_cache,beam_indices[d]).modes : [:constant]),",") for d in eachindex(dets)]
+    file["detector_hwp_modes"]=[join(string.(use_hwp ? get_beam!(beam_cache,beam_keys[d]).modes : [:constant]),",") for d in eachindex(dets)]
     HDF5.flush(file)
     end
     valid_pixels=sum(read(writer.valid)[done.==1]);resumed_blocks=count(==(1),done)
@@ -324,6 +377,11 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     footprint["max_gemm_workspace_estimate_bytes"]=0
     cached=Dict{Int,CoverageTable}();coverage_paths=String[]
     start=time();band_records=Any[];last_ringd_ring=0
+    observed_beta_max=0.0
+    science=reference_science
+        if science!==nothing && saved_science===nothing
+            write_pointing_science!(file,science)
+        end
         for (d,det) in enumerate(dets)
             path=SV.pointing_coverage_path(output_dir,d);push!(coverage_paths,path)
             begin # Every partial/full/worker execution receives an independent hit prepass.
@@ -332,9 +390,18 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                         cv=load_coverage(path)
                         cv.signature==scan_signature(plan,grid,1) || throw(ArgumentError("cached coverage does not match this observation"))
                     else
-                        elapsed=@elapsed cv=build_coverage(plan,grid,coverage_block;pixel_blocks=work.blocks)
+                        measurement=pointing_reservation===nothing ? nothing : fingerprint
+                        elapsed=@elapsed cv=build_coverage(plan,grid,coverage_block;pixel_blocks=work.blocks,
+                            pointing_error=pointing_errors[d],beta_limit=reserved_mp.beta_max,
+                            measurement_fingerprint=measurement)
                         timing["coverage"]+=elapsed;save_coverage(path,cv)
                         counts["prepass_samples"]+=plan.nsamples
+                    end
+                    if pointing_reservation!==nothing
+                        cv.measurement_fingerprint==fingerprint && cv.observed_beta_max!==nothing &&
+                            isfinite(cv.observed_beta_max) && 0<=cv.observed_beta_max<=Float64(reserved_mp.beta_max) ||
+                            throw(ArgumentError("coverage beta measurement does not belong to this pointing run"))
+                        observed_beta_max=max(observed_beta_max,cv.observed_beta_max)
                     end
                     cv.block_size==coverage_block || throw(ArgumentError("coverage time block size differs"))
                     cv.pixel_block_ends==Int32[b.last_pixel for b in work.blocks] || throw(ArgumentError("coverage hit histogram belongs to another pixel-block plan"))
@@ -348,6 +415,25 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                 end
             end
         end
+        # The full coverage pass has measured every perturbed attitude. Build
+        # the numerical table only after the actual interval is fixed.
+        if pointing_reservation!==nothing
+            if saved_science===nothing
+                cp,mp,science=SV._measured_pointing_plan(requested_cp,requested_order,reserved_cp,reserved_mp,
+                                                        pointing_atol,observed_beta_max)
+                write_pointing_science!(file,science)
+            else
+                science=saved_science
+                observed_beta_max<=Float64(mp.beta_max) ||
+                    throw(ArgumentError("regenerated coverage exceeds the saved measured beta interval"))
+            end
+        end
+        setup_table_started=time()
+        table=build_wigner_chebyshev_table_cpu(cp,mp)
+        device_table=upload_wigner_table_gpu(table)
+        rd=ringd_context(cp;precision=T)
+        context=(device=device,table=device_table,ringd=rd)
+        timing["setup"]+=time()-setup_table_started
         for (band_number,block) in enumerate(work.blocks)
             band_number in selected_indices || continue
             done[band_number]==1 && continue
@@ -368,10 +454,10 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                 for group in groups
                     input_elapsed=@elapsed begin
                         if pair_mode===:none
-                            blm=get_beam!(beam_cache,beam_indices[first(group)])
+                            blm=get_beam!(beam_cache,beam_keys[first(group)])
                             pair_polarization=nothing
                         else
-                            channels=get_pair_beams!(beam_cache,beam_indices[first(group)])
+                            channels=get_pair_beams!(beam_cache,beam_keys[first(group)])
                             blm=channels.intensity;pair_polarization=channels.polarization
                         end
                     end
@@ -383,19 +469,33 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                     first(modes)==:constant || error("first HWP mode must preserve detector hit statistics")
                     batch_state=RawMomentBatch(mp,pixels;modes,demodulate_hwp=use_hwp)
                     group_sums=CuArray[]
+                    difference_batch=nothing
+                    difference_group_sums=CuArray[]
                     try
+                        if any(d->SV._gain_has_difference(gain_errors[d]),group)
+                            difference_batch=RawMomentBatch(mp,pixels;modes,demodulate_hwp=use_hwp)
+                        end
                         if length(group)>1
                             for state in batch_state.states
                                 push!(group_sums,CUDA.zeros(ComplexF64,size(state.sums)))
+                                if difference_batch!==nothing
+                                    push!(difference_group_sums,CUDA.zeros(ComplexF64,size(state.sums)))
+                                end
                             end
                         end
                         bytes=sum(sizeof(state.sums) for state in batch_state.states)+sum(sizeof,group_sums;init=0)
+                        if difference_batch!==nothing
+                            bytes+=sum(sizeof(state.sums) for state in difference_batch.states)+sum(sizeof,difference_group_sums;init=0)
+                        end
                         footprint["max_moment_bytes"]=max(footprint["max_moment_bytes"],bytes)
                         counts["beam_group_applications"]+=1
                         for (detector_number,d) in enumerate(group)
-                            detector_number==1 || reset_batch!(batch_state)
+                            if detector_number!=1
+                                reset_batch!(batch_state)
+                                difference_batch===nothing || reset_batch!(difference_batch)
+                            end
                             with_device_plan(plan_cache,d) do plan
-                                counts["moment_states"]+=length(modes)
+                                counts["moment_states"]+=length(modes)*(SV._gain_has_difference(gain_errors[d]) ? 2 : 1)
                                 cv=haskey(cached,d) ? cached[d] : load_coverage(coverage_paths[d])
                                 ids=selection==:coverage ? selected_blocks(cv,plan,grid,pixels) : Int32[]
                                 time_block=cv.block_size
@@ -403,13 +503,28 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                                     [view(ids,i:min(i+chunk_capacity÷time_block-1,length(ids))) for i in 1:(chunk_capacity÷time_block):length(ids)] :
                                     [i:min(i+chunk_capacity-1,plan.nsamples) for i in 1:chunk_capacity:plan.nsamples]
                                 for batch in batches
-                                    elapsed=@elapsed chunk=selection==:coverage ? geometry_blocks(plan,grid,batch,time_block) : geometry_chunk(plan,grid,batch)
+                                    geometry_options=(;pointing_error=pointing_errors[d],beta_limit=mp.beta_max,gain_error=gain_errors[d],gain_delta)
+                                    elapsed=@elapsed chunk=selection==:coverage ?
+                                        geometry_blocks(plan,grid,batch,time_block;geometry_options...) :
+                                        geometry_chunk(plan,grid,batch;geometry_options...)
                                     timing["geometry"]+=elapsed;counts["generated_samples"]+=length(chunk.pixel)
                                     selection==:coverage && (counts["block_metadata_upload_bytes"]+=4length(batch))
                                     footprint["max_geometry_bytes"]=max(footprint["max_geometry_bytes"],sum(sizeof,values(chunk))+4)
                                     try
-                                        elapsed=@elapsed result=add_chunk!(batch_state,chunk;workspace_limit=workspace_limit)
+                                        elapsed=@elapsed result=add_chunk!(batch_state,chunk;workspace_limit=workspace_limit,
+                                            signal_gain=get(chunk,:gain_mean,nothing))
                                         timing["moments"]+=elapsed;counts["selected_hits"]+=result.selected_hits
+                                        if hasproperty(chunk,:gain_diff)
+                                            elapsed=@elapsed difference_result=add_chunk!(difference_batch,chunk;workspace_limit=workspace_limit,
+                                                signal_gain=chunk.gain_diff)
+                                            difference_result.selected_hits==result.selected_hits || error("gain difference selected different hits")
+                                            timing["moments"]+=elapsed
+                                            difference_result.method!=:empty && (counts["moment_basis_builds"]+=1)
+                                            difference_result.method==:gemm && (counts["gemm_chunks"]+=1)
+                                            difference_result.method==:direct && (counts["direct_chunks"]+=1)
+                                            footprint["max_gemm_workspace_estimate_bytes"]=max(footprint["max_gemm_workspace_estimate_bytes"],difference_result.workspace_bytes)
+                                            difference_result.method==:gemm && (footprint["max_gemm_workspace_bytes"]=max(footprint["max_gemm_workspace_bytes"],difference_result.workspace_bytes))
+                                        end
                                         result.method!=:empty && (counts["moment_basis_builds"]+=1)
                                         result.method==:gemm && (counts["gemm_chunks"]+=1)
                                         result.method==:direct && (counts["direct_chunks"]+=1)
@@ -422,7 +537,9 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                                 sum(hits)==expected_hits || error("pixel block $band_number detector $d missed samples: actual=$(sum(hits)), expected=$expected_hits")
                                 counts["hit_checks"]+=1
                                 ds.hits[pixels,d]=hits;ds.det_psi2[pixels,d]=Array(state.psi2);ds.det_psi4[pixels,d]=Array(state.psi4)
-                                Array(state.sums[1,1,mp.kappa+1,mp.nmax+1,:])==Complex{T}.(hits) || error("constant raw moment differs from integer hit counts")
+                                if gain_errors[d]===nothing && !gain_delta
+                                    Array(state.sums[1,1,mp.kappa+1,mp.nmax+1,:])==Complex{T}.(hits) || error("constant raw moment differs from integer hit counts")
+                                end
                                 if pair_mode===:none
                                     w_sum .+=weights[d].*state.hits;h2_sum .+=weights[d].*state.psi2;h4_sum .+=weights[d].*state.psi4
                                 else
@@ -434,6 +551,9 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                                 if !isempty(group_sums)
                                     elapsed=@elapsed begin
                                         add_group_moments!(group_sums,batch_state.states,weights[d])
+                                        if difference_batch!==nothing
+                                            add_group_moments!(difference_group_sums,difference_batch.states,weights[d])
+                                        end
                                         CUDA.synchronize()
                                     end
                                     timing["moment_grouping"]+=elapsed
@@ -443,15 +563,28 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                         if T===Float32 && !isempty(group_sums)
                             elapsed=@elapsed begin
                                 sums=operator_group_moments!(batch_state.states,group_sums)
+                                difference_sums=difference_batch===nothing ? nothing :
+                                    operator_group_moments!(difference_batch.states,difference_group_sums)
                                 CUDA.synchronize()
                             end
                             timing["moment_grouping"]+=elapsed
                         else
                             sums=operator_group_moments!(batch_state.states,group_sums)
+                            difference_sums=difference_batch===nothing ? nothing :
+                                operator_group_moments!(difference_batch.states,difference_group_sums)
                         end
                         weight=isempty(group_sums) ? weights[only(group)] : 1.0
                         elapsed=@elapsed begin
-                            for (mode_index,(raw,beam_component)) in enumerate(zip(sums,components))
+                            # Common gain keeps the usual pair sum/difference.
+                            # Differential gain interchanges the two channels:
+                            # (g+ I + g- P, g+ P + g- I).
+                            if gain_delta && all(d->SV._gain_mean_is_zero(gain_errors[d]),group)
+                                moment_sets=difference_sums===nothing ? () : ((difference_sums,true),)
+                            else
+                                moment_sets=difference_sums===nothing ? ((sums,false),) :
+                                    ((sums,false),(difference_sums,true))
+                            end
+                            for (moment_set,swapped) in moment_sets, (mode_index,(raw,beam_component)) in enumerate(zip(moment_set,components))
                                 for lf in cp.lstart:l_tile:cp.lstop
                                     ll=min(lf+l_tile-1,cp.lstop)
                                     kernel=build_effective_kernel_gpu(context.table,raw,lf,ll)
@@ -466,14 +599,14 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                                             if channels.intensity_active[mode_index]
                                                 effective=apply_beams_gemm_gpu(context.table,kernel,beam_component,lf,ll)
                                                 counts["beam_applications"]+=1
-                                                add_pair_channel!(e_sum,effective,first(terms),weight,1,1)
+                                                add_pair_channel!(e_sum,effective,first(terms),weight,swapped ? 2 : 1,swapped ? pair_phase : 1)
                                                 CUDA.unsafe_free!(effective);effective=nothing
                                             end
                                             if channels.polarization_active[mode_index]
                                                 effective=apply_beams_gemm_gpu(context.table,kernel,
                                                     polarization_components[mode_index],lf,ll)
                                                 counts["beam_applications"]+=1
-                                                add_pair_channel!(e_sum,effective,first(terms),weight,2,pair_phase)
+                                                add_pair_channel!(e_sum,effective,first(terms),weight,swapped ? 1 : 2,swapped ? 1 : pair_phase)
                                             end
                                         end
                                     finally
@@ -485,7 +618,13 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                         end
                         timing["operators"]+=elapsed
                     finally
-                        try;free!(batch_state);finally;foreach(CUDA.unsafe_free!,group_sums);end
+                        try
+                            free!(batch_state)
+                            difference_batch===nothing || free!(difference_batch)
+                        finally
+                            foreach(CUDA.unsafe_free!,group_sums)
+                            foreach(CUDA.unsafe_free!,difference_group_sums)
+                        end
                     end
                 end
                 weights_band=Array(w_sum);h2_band=Array(h2_sum);h4_band=Array(h4_sum)
@@ -582,14 +721,21 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                      "hwp_enabled"=>use_hwp,"hwp_response"=>cfg["scan"]["hwp"],
                      "detector_pair"=>String(pair_mode),"analyzers_per_trajectory"=>pair_mode===:none ? 1 : 2,
                      "precision"=>string(T),"statistics_precision"=>"Float64","beta_max"=>Float64(mp.beta_max),
+                     "kappa"=>mp.kappa,"beta_order"=>mp.beta_order,
                      "sky_bank"=>sky_cache_summary(sky_cache),"beam_bank"=>cache_summary(beam_cache),"plan_cache"=>plan_cache_summary(plan_cache),"run_fingerprint"=>fingerprint,"resumed_blocks"=>resumed_blocks,
                      "device"=>device,"partition_rank"=>rank,"partition_count"=>parts,
                      "completed_blocks"=>count(==(1),done),"planned_blocks"=>length(work.blocks),
                      "planned_max_pixels"=>work.max_pixels,"estimated_peak_bytes"=>work.estimated_peak_bytes,
-                     "device_budget_bytes"=>work.budget_bytes,"block_plan_source"=>resume ? "checkpoint" : execution_plan===nothing ? "automatic" : "parameter_planner",
+                     "device_budget_bytes"=>work.budget_bytes,"block_plan_source"=>resume ? "checkpoint" : reference!==nothing ? "reference" : execution_plan===nothing ? "automatic" : "parameter_planner",
                      "requested_l_tile"=>requested_l_tile,"requested_max_pixels"=>max_pixels,
                      "streamed_output"=>true,"saved_sufficient_statistics"=>true,
                      "disk_space"=>disk===nothing ? Dict("checked"=>false) : SV.disk_space_summary(disk))
+        if pointing_error_max>0
+            summary["pointing_error"]=SV._pointing_error_run_metadata(cfg,pointing_errors,pointing_error_max)
+        end
+        science===nothing || (summary["pointing_science"]=science)
+        gain_metadata===nothing || (summary["gain_error"]=gain_metadata)
+        angle_metadata===nothing || (summary["polarization_angle_error"]=angle_metadata)
         open(summary_path,"w") do io;TOML.print(io,summary);end
         completed=true
         return summary

@@ -20,6 +20,9 @@ radians.
 The fields `α`, `β`, `γ` are the ZYZ Euler angles that satisfy
 `Rz(φ_pix) Ry(θ_pix) Rz(α) Ry(β) Rz(γ) = Rz(φ) Ry(θ) Rz(ψ)`. `η` holds the HWP
 angles and is empty without a HWP; `num` is the number of samples.
+
+With a [`PointingError`](@ref), `α`, `β` and `γ` follow the true orientation of the
+beam, while `ψ` keeps the nominal angle that the map solution uses.
 """
 mutable struct Angles
     θ_pix::Float64

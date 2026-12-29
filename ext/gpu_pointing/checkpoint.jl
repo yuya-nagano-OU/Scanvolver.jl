@@ -1,6 +1,7 @@
 module PointingCheckpoints
 using HDF5,SHA,TOML,Scanvolver
 export open_checkpoint,close_checkpoint!,commit_block!,run_fingerprint,store_expected_hits!,read_checkpoint_plan
+export read_pointing_science,write_pointing_science!
 
 "Hash actual input bytes and numerical source, independent of file timestamps."
 function run_fingerprint(cfg,input_dir,blocks,settings)
@@ -25,6 +26,28 @@ function run_fingerprint(cfg,input_dir,blocks,settings)
     return bytes2hex(sha256(description)),description
 end
 
+const POINTING_SCIENCE_ATTRIBUTE = "pointing_science_toml"
+
+function read_pointing_science(file)
+    attrs=HDF5.attributes(file)
+    haskey(attrs,POINTING_SCIENCE_ATTRIBUTE) || return nothing
+    envelope=TOML.parse(read(attrs[POINTING_SCIENCE_ATTRIBUTE]))
+    payload=envelope["payload"]
+    bytes2hex(sha256(payload))==envelope["sha256"] ||
+        throw(ArgumentError("saved measured pointing plan digest differs"))
+    return TOML.parse(payload)
+end
+
+function write_pointing_science!(file, science)
+    attrs=HDF5.attributes(file)
+    haskey(attrs,POINTING_SCIENCE_ATTRIBUTE) && throw(ArgumentError("measured pointing plan is already recorded"))
+    payload=sprint(io->TOML.print(io,science;sorted=true))
+    envelope=Dict("payload"=>payload,"sha256"=>bytes2hex(sha256(payload)))
+    attrs[POINTING_SCIENCE_ATTRIBUTE]=sprint(io->TOML.print(io,envelope;sorted=true))
+    HDF5.flush(file)
+    return nothing
+end
+
 "Read only the authenticated block layout and tile needed to plan a resume."
 function read_checkpoint_plan(path)
     isfile(path) || throw(ArgumentError("cannot resume missing output"))
@@ -43,7 +66,9 @@ function read_checkpoint_plan(path)
         tile=recorded["settings"]["l_tile"]
         tile isa Integer && !(tile isa Bool) && tile>0 || throw(ArgumentError("invalid saved l tile"))
         blocks=[(;first_ring=row[1],last_ring=row[2],first_pixel=row[3],last_pixel=row[4]) for row in eachrow(layout)]
-        (;blocks,l_tile=Int(tile),provenance,fingerprint=read(attrs["run_fingerprint"]))
+        science=read_pointing_science(file)
+        committed=count(==(1),read(file["block_completed"]))
+        (;blocks,l_tile=Int(tile),provenance,fingerprint=read(attrs["run_fingerprint"]),science,committed)
     end
 end
 

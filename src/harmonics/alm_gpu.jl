@@ -2,8 +2,9 @@
     GPUAlm{T}
 
 Sky coefficients on a GPU, as returned by [`upload_alm_gpu`](@ref). `values` has the axes
-`(m_index, spin, sky, l_index)` with the spin order `(0, +2, -2)`. For each `l`, the first
-`2l + 1` entries of the first axis are `m = -l:l`, and the others are zero.
+`(m_index, spin, sky, l_index)` with the spin order `(0, +2, -2)`, or `(0, +2)` with
+`spin_reduction=true`. For each `l`, the first `2l + 1` entries of the first axis are
+`m = -l:l`, and the others are zero.
 """
 struct GPUAlm{T<:_HARMONIC_PRECISIONS}
     values::CuArray{Complex{T},4}
@@ -48,14 +49,19 @@ function _check_prepared_alm_for_upload(alm::PreparedAlm)
 end
 
 """
-    upload_alm_gpu(prepared_alm; device_id=nothing) -> GPUAlm
+    upload_alm_gpu(prepared_alm; device_id=nothing, spin_reduction=false) -> GPUAlm
 
 Copy a [`PreparedAlm`](@ref) to a GPU, by default the current one. The result can be used
 for all rings and multipoles.
+
+With `spin_reduction=true`, only the spins `(0, +2)` are copied. An `ArgumentError` is thrown
+if the coefficients are not those of real I, Q and U maps; see
+[Real Stokes spin reduction](@ref).
 """
 function upload_alm_gpu(
     alm::PreparedAlm{T};
     device_id::Union{Nothing,Integer}=nothing,
+    spin_reduction::Bool=false,
 ) where {T<:_HARMONIC_PRECISIONS}
     _check_prepared_alm_for_upload(alm)
     CUDA.functional() || throw(ArgumentError(
@@ -63,7 +69,7 @@ function upload_alm_gpu(
     ))
     device_id === nothing || CUDA.device!(Int(device_id))
 
-    packed = _pack_alm_host(alm)
+    packed = _pack_alm_host(alm; spin_reduction)
 
     return GPUAlm{T}(
         CuArray(packed),
@@ -75,20 +81,24 @@ function upload_alm_gpu(
 end
 
 "Pack one validated sky batch on the CPU, without requiring a CUDA device."
-function _pack_alm_host(alm::PreparedAlm{T}) where {T}
+function _pack_alm_host(alm::PreparedAlm{T}; spin_reduction::Bool=false) where {T}
     _check_prepared_alm_for_upload(alm)
+    spin_reduction && !_alm_has_spin_reality(alm) && throw(ArgumentError(
+        "spin reduction requires real-Stokes sky coefficients, including m=0",
+    ))
+    spin_count = spin_reduction ? 2 : 3
     l_count = alm.lstop - alm.lstart + 1
     packed = zeros(
         Complex{T},
         2 * alm.lstop + 1,
-        3,
+        spin_count,
         alm.numofsky,
         l_count,
     )
     for (l_index, l) in enumerate(alm.lstart:alm.lstop)
         blocks = alm_slice(alm, l)
         m_count = 2 * l + 1
-        for spin_index in 1:3
+        for spin_index in 1:spin_count
             @views packed[
                 1:m_count,
                 spin_index,

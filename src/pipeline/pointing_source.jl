@@ -10,6 +10,10 @@ first. Needs a CUDA GPU.
 - `input_dir`: directory with `sky_alm.h5` and `beam_alm.h5`.
 - `output_dir`: directory for the results. An existing result is never overwritten.
 
+The optional tables of `config["systematics"]` add pointing, gain and polarization-angle
+errors to the signal; the map is solved with the nominal pointing. See
+[Instrument systematics](@ref).
+
 Get the keywords from [`plan_pointing_convolution`](@ref), which fits them to the GPU
 memory:
 
@@ -70,6 +74,11 @@ function convolve_pointing_to_hdf5 end
 Choose the block sizes of an on-the-fly run so that it fits the GPU memory. Load
 `Falcons` first. Needs a CUDA GPU. The inputs are read, nothing is written, and the
 settings in `config` are not changed.
+
+With a pointing error, the plan reserves memory for the largest possible displacement. The
+run then measures the displacement and sets the Fourier band and the Chebyshev order from
+it; integer `kappa` and `beta_order` in `config` are lower limits. See
+[Instrument systematics](@ref).
 
 The result has the fields
 

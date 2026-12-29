@@ -200,6 +200,10 @@ d^l_{mM}(\\theta_{ring})a^s_{i,lm}e^{i m \\phi_p},
 complete ring in radians, as in [`RingGeometry`](@ref). The result has the axes
 `(sky, (spin,M,l), pixel)`, with the spin running fastest in the order `(0, +2, -2)`, then
 `M`, then `l`.
+
+If `alm_gpu` was uploaded with `spin_reduction=true`, the result is instead a real tile of
+half the size. Pass it unchanged to [`select_active_sky_ring_gpu`](@ref) and
+[`accumulate_convolution_tile_gemm_gpu!`](@ref).
 """
 function build_sky_ring_gpu(
     cp::ConvolutionParams,
@@ -225,6 +229,10 @@ function build_sky_ring_gpu(
     ))
 
     pixel_count = length(phi_pixels)
+    if size(alm.values, 2) == 2
+        return _build_spin_reduced_sky_ring(cp, ringd, alm, phi0, pixel_count,
+            first_l, last_l, plan_cache)
+    end
     Mmax_global = calc_Mmax(cp, cp.lstop)
     M_count = 2 * Mmax_global + 1
     tile_count = last_l - first_l + 1

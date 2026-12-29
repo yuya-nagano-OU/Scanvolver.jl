@@ -13,11 +13,11 @@ function check_beta(angles, plan, ring)
     return observed
 end
 
-function prepare_context(cp, alm, table, device, T)
+function prepare_context(cp, alm, table, device, T; spin_reduction=false)
     CUDA.device!(device)
     device_alm = device_table = context = nothing
     try
-        device_alm = upload_alm_gpu(alm)
+        device_alm = upload_alm_gpu(alm; spin_reduction)
         device_table = upload_wigner_table_gpu(table)
         context = ringd_context(cp; precision=T)
         CUDA.synchronize()
@@ -116,7 +116,8 @@ end
 
 function process_ring!(writer, layout, context, cp, buffer, batches, plan, ring;
                        l_tile, max_l_tile, memory_fraction, count_fft, moment_method,
-                       rcond, unseen, map_precision, batch_callback, progress_callback)
+                       rcond, unseen, map_precision, batch_callback, progress_callback,
+                       pointing_error=nothing)
     T = typeof(plan.beta_max)
     started_ns = time_ns()
     geometry = ring_geometry(cp, ring)
@@ -126,7 +127,7 @@ function process_ring!(writer, layout, context, cp, buffer, batches, plan, ring;
     accumulators = CuArray{Complex{T},4}[]
     plan_cache = _SkyRingFFTPlanCache()
     try
-        active, angles = make_ring_angles(cp, geometry, buffer)
+        active, angles = make_ring_angles(cp, geometry, buffer; pointing_error)
         hits = ring_hit_count(buffer, ring)
         observed = check_beta(angles, plan, ring)
         if active === nothing
@@ -152,7 +153,8 @@ function process_ring!(writer, layout, context, cp, buffer, batches, plan, ring;
         end
         cp_batch = ConvolutionParams(geometry_cp; numofbeam=maximum(length(b.indices) for b in batches))
         selected, selected_bytes = select_tile(cp_batch, geometry, active, T, l_tile,
-                                               max_l_tile, memory_fraction; count_fft)
+                                               max_l_tile, memory_fraction; count_fft,
+                                               spin_reduction=size(context.alm.values, 2)==2)
         # The model and the cuFFT estimate size the tile; should the device still
         # run out, an automatic tile restarts the ring's tiles at half the width.
         reset_tiles = () -> begin
@@ -182,7 +184,8 @@ function process_ring!(writer, layout, context, cp, buffer, batches, plan, ring;
                                 effective = nothing
                                 try
                                     effective = apply_beams_gemm_gpu(context.table, kernel,
-                                        _beam_component(batch.blm, j), l_first, l_last)
+                                        _beam_component(batch.blm, j), l_first, l_last;
+                                        spin_reduction=active_sky isa _SpinReducedSkyRing)
                                     accumulate_convolution_tile_gemm_gpu!(accumulator, active_sky, effective)
                                 finally
                                     effective === nothing || CUDA.unsafe_free!(effective)
@@ -336,7 +339,7 @@ Beams per batch: the given positive count of `multiple`-beam units, or with
 `:auto` the choice of `plan_beam_batches` for the tightest device.
 """
 function resolve_batch_size(setting, cp, blm, T, device_list; multiple=1, beta_order, l_tile,
-                            max_l_tile, memory_fraction)
+                            max_l_tile, memory_fraction, spin_reduction::Bool=false)
     if setting !== :auto
         setting isa Integer && setting > 0 ||
             throw(ArgumentError("batch size must be :auto or a positive integer"))
@@ -346,7 +349,7 @@ function resolve_batch_size(setting, cp, blm, T, device_list; multiple=1, beta_o
     moment_count = blm isa PreparedHWPBlm ? length(blm.modes) : 1
     plan = plan_beam_batches(geometry_cp, T; available_bytes=available_bytes_on(device_list),
                              memory_fraction, l_tile, max_l_tile, beta_order, multiple,
-                             moment_count)
+                             moment_count, spin_reduction)
     return plan.batch_size ÷ multiple
 end
 
@@ -358,9 +361,12 @@ function run_rings(layout, cp, buffer, alm::PreparedAlm{T}, blm, batches, path, 
                    device_list; beta_order, l_tile, max_l_tile, memory_fraction,
                    moment_method, map_precision, rcond, unseen, reclaim_interval,
                    sky_ids, metadata, batch_callback, progress_callback,
-                   batch_size_setting="manual") where {T}
+                   batch_size_setting="manual", spin_reduction::Symbol=:auto,
+                   reduce_spin::Bool=_resolve_spin_reduction(alm, spin_reduction),
+                   pointing_error::_BufferedPointingError=nothing) where {T}
+    _pointing_error_for_buffer(pointing_error,buffer)
     geometry_cp = _geometry_params(cp, blm)
-    plan = automatic_scan_plan(geometry_cp; beta_order, precision=T)
+    plan = _pointing_scan_plan(geometry_cp, pointing_error; beta_order, precision=T)
     table = build_wigner_chebyshev_table_cpu(geometry_cp, plan)
     fraction, count_fft = resolve_memory_fraction(memory_fraction)
     tile_cap = resolve_max_l_tile(max_l_tile, cp.lstop - cp.lstart + 1)
@@ -368,7 +374,8 @@ function run_rings(layout, cp, buffer, alm::PreparedAlm{T}, blm, batches, path, 
     try
         # Serial first-use CUDA setup avoids concurrent context initialization.
         for device in device_list
-            push!(contexts, prepare_context(geometry_cp, alm, table, device, T))
+            push!(contexts, prepare_context(geometry_cp, alm, table, device, T;
+                                           spin_reduction=reduce_spin))
         end
         h5open(path, "w") do file
             writer = make_writer(file, layout, cp, plan, ring_list, T, map_precision,
@@ -378,7 +385,12 @@ function run_rings(layout, cp, buffer, alm::PreparedAlm{T}, blm, batches, path, 
                                     batch_size_setting,
                                     max_l_tile_setting=max_l_tile === :auto ? "auto" : "manual",
                                     memory_fraction_setting=memory_fraction === :auto ? "auto" : "manual"))
+            attributes(file)["spin_reduction"] = reduce_spin
+            attributes(file)["spin_reduction_requested"] = string(spin_reduction)
+            attributes(file)["sky_ring_representation"] = reduce_spin ?
+                "independent_real_stokes" : "full_complex_0_plus2_minus2"
             blm isa PreparedHWPBlm && write_hwp_provenance(file, blm)
+            _write_pointing_error_provenance(file, pointing_error)
             next_ring = Threads.Atomic{Int}(1)
             failed = Threads.Atomic{Bool}(false)
             try
@@ -394,7 +406,8 @@ function run_rings(layout, cp, buffer, alm::PreparedAlm{T}, blm, batches, path, 
                                               ring_list[index]; l_tile, max_l_tile=tile_cap,
                                               memory_fraction=fraction, count_fft,
                                               moment_method, rcond, unseen,
-                                              map_precision, batch_callback, progress_callback)
+                                              map_precision, batch_callback, progress_callback,
+                                              pointing_error)
                                 processed += 1
                                 if reclaim_interval > 0 && processed % reclaim_interval == 0
                                     CUDA.synchronize()
@@ -464,6 +477,16 @@ Numerical settings and GPU use:
 - `moment_method=:gemm`: `:gemm` or `:direct`; see [`scan_moments_gpu`](@ref).
 - `reclaim_interval=16`: number of rings after which each GPU returns cached memory;
   0 disables this.
+- `spin_reduction=:auto`: use the smaller representation of the sky when the coefficients
+  are those of real I, Q and U maps. `:on` requires this and `:off` never uses it. See
+  [Real Stokes spin reduction](@ref).
+
+Instrument systematics:
+
+- `pointing_error=nothing`: a [`PointingError`](@ref) with constant offsets, or an
+  [`AlignedPointingError`](@ref) with one offset per sample of `buffer`. The signal is
+  computed at the displaced pointing, and the map is solved with the nominal one. See
+  [Instrument systematics](@ref).
 
 Callbacks:
 
@@ -483,15 +506,17 @@ function convolve_to_hdf5(cp::ConvolutionParams, buffer::RingScanBuffer,
                          beta_order::Integer=8, l_tile=:auto, max_l_tile=:auto,
                          memory_fraction=:auto, moment_method::Symbol=:gemm,
                          map_precision::Type=T, rcond::Real=1e-2, unseen::Real=NaN,
-                         reclaim_interval::Integer=16,
+                         reclaim_interval::Integer=16, spin_reduction::Symbol=:auto,
+                         pointing_error::_BufferedPointingError=nothing,
                          sky_ids=string.(1:cp.numofsky), beam_ids=string.(1:cp.numofbeam),
                          metadata=Dict{String,Any}(), beam_metadata=Dict{String,Any}(),
                          batch_callback=nothing, progress_callback=nothing) where {T}
     ring_list, device_list, path = check_run_inputs(
         cp, buffer, alm, blm; map_precision, rings, devices, output_path, l_tile,
         max_l_tile, memory_fraction, rcond, unseen, reclaim_interval)
+    reduce_spin = _resolve_spin_reduction(alm, spin_reduction)
     batch_size = resolve_batch_size(beam_batch_size, cp, blm, T, device_list; beta_order, l_tile,
-                                    max_l_tile, memory_fraction)
+                                    max_l_tile, memory_fraction, spin_reduction=reduce_spin)
     length(sky_ids) == cp.numofsky && length(beam_ids) == cp.numofbeam || throw(ArgumentError("ID counts do not match cp"))
     for (key, values) in beam_metadata
         values isa AbstractVector && length(values) == cp.numofbeam ||
@@ -501,6 +526,7 @@ function convolve_to_hdf5(cp::ConvolutionParams, buffer::RingScanBuffer,
     return run_rings(layout, cp, buffer, alm, blm, beam_batches(blm, batch_size), path,
                      ring_list, device_list; beta_order, l_tile, max_l_tile, memory_fraction,
                      moment_method, map_precision, rcond, unseen, reclaim_interval, sky_ids,
-                     metadata, batch_callback, progress_callback,
+                     metadata, batch_callback, progress_callback, spin_reduction, reduce_spin,
+                     pointing_error,
                      batch_size_setting=beam_batch_size === :auto ? "auto" : "manual")
 end

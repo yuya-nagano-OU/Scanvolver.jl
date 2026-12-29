@@ -37,12 +37,12 @@ function prepare_detector_beam(cp,beams::AbstractVector,cfg;precision=Float64)
     h=cfg["hwp"];mode=cfg["scan"]["hwp"]
     lowell=Symbol(get(h,"lowell_hwp","shifted"))
     if mode=="ideal"
-        return prepare_hwp_blm(cp,beams;precision,lowell_hwp=lowell)
+        return prepare_hwp_blm(cp,beams;precision,lowell_hwp=lowell,include_constant=true)
     elseif mode=="mueller"
-        return prepare_hwp_blm(cp,beams;precision,mueller=matrix4(h["mueller"]),lowell_hwp=lowell)
+        return prepare_hwp_blm(cp,beams;precision,mueller=matrix4(h["mueller"]),lowell_hwp=lowell,include_constant=true)
     else
         return prepare_hwp_blm(cp,beams;precision,mueller_0f=matrix4(h["mueller_0f"]),
-                               mueller_2f=harmonic(h,"mueller_2f"),mueller_4f=harmonic(h,"mueller_4f"),lowell_hwp=lowell)
+                               mueller_2f=harmonic(h,"mueller_2f"),mueller_4f=harmonic(h,"mueller_4f"),lowell_hwp=lowell,include_constant=true)
     end
 end
 end

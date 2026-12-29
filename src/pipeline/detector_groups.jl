@@ -216,7 +216,8 @@ function convolve_detector_groups_to_hdf5(
     beta_order::Integer=8, l_tile=:auto, max_l_tile=:auto,
     memory_fraction=:auto, moment_method::Symbol=:gemm,
     map_precision::Type=T, rcond::Real=1e-2, unseen::Real=NaN,
-    reclaim_interval::Integer=16,
+    reclaim_interval::Integer=16, spin_reduction::Symbol=:auto,
+    pointing_error::_BufferedPointingError=nothing,
     sky_ids=string.(1:cp.numofsky),
     input_beam_ids=string.(1:cp.numofbeam),
     group_ids=string.(1:(cp.numofbeam ÷ length(detector_offsets))),
@@ -236,9 +237,10 @@ function convolve_detector_groups_to_hdf5(
     ring_list, device_list, path = check_run_inputs(
         cp, buffer, alm, blm; map_precision, rings, devices, output_path, l_tile,
         max_l_tile, memory_fraction, rcond, unseen, reclaim_interval)
+    reduce_spin = _resolve_spin_reduction(alm, spin_reduction)
     batch_size = resolve_batch_size(group_batch_size, cp, blm, T, device_list;
                                     multiple=detector_count, beta_order, l_tile,
-                                    max_l_tile, memory_fraction)
+                                    max_l_tile, memory_fraction, spin_reduction=reduce_spin)
     length(sky_ids) == cp.numofsky || throw(ArgumentError("sky ID count does not match cp"))
     length(input_beam_ids) == cp.numofbeam || throw(ArgumentError(
         "input beam ID count does not match cp",
@@ -262,7 +264,7 @@ function convolve_detector_groups_to_hdf5(
         layout, cp, buffer, alm, blm, batches, path, ring_list, device_list;
         beta_order, l_tile, max_l_tile, memory_fraction, moment_method, map_precision,
         rcond, unseen, reclaim_interval, sky_ids, metadata, batch_callback,
-        progress_callback,
+        progress_callback, spin_reduction, reduce_spin, pointing_error,
         batch_size_setting=group_batch_size === :auto ? "auto" : "manual")
 end
 

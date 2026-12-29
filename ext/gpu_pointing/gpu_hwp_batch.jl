@@ -21,7 +21,7 @@ function reset_batch!(batch::RawMomentBatch)
     CUDA.synchronize();nothing
 end
 @inline hwp_factor(x,mode,::Type{T}) where T = mode==1 ? one(T) : mode==2 ? T(cos(2x)) : mode==3 ? T(sin(2x)) : mode==4 ? T(cos(4x)) : T(sin(4x))
-function pack_shared_hwp!(alpha,beta,gamma,psi,modulation,spin_out,cursor,pixels,a,b,g,s,eta,first_pixel,demodulate,modes)
+function pack_shared_hwp!(alpha,beta,gamma,psi,modulation,spin_out,cursor,pixels,a,b,g,s,eta,first_pixel,demodulate,modes,signal_gain)
     i=(Int(blockIdx().x)-1)*Int(blockDim().x)+Int(threadIdx().x)
     stride=Int(gridDim().x)*Int(blockDim().x)
     while i<=length(pixels)
@@ -32,7 +32,8 @@ function pack_shared_hwp!(alpha,beta,gamma,psi,modulation,spin_out,cursor,pixels
             angle=s[i]+(demodulate ? 2eta[i] : 0.0);psi[dest]=angle
             spin_out===nothing || (spin_out[dest]=Complex{eltype(modulation)}(cos(2angle),sin(2angle)))
             for mode in 1:length(modes)
-                modulation[dest,mode]=hwp_factor(eta[i],modes[mode],eltype(modulation))
+                modulation[dest,mode]=hwp_factor(eta[i],modes[mode],eltype(modulation))*
+                    (signal_gain===nothing ? 1.0 : signal_gain[i])
             end
         end
         i+=stride
@@ -100,8 +101,8 @@ function batch_workspace_bytes(plan::ScanMomentPlan{T},max_hits,p,nm) where T
     q=2plan.kappa+1;n=2plan.nmax+1;r=plan.beta_order
     Int128(sizeof(T))*p*((2q+2n+r+2+nm+2n*nm)*max_hits+2q*n*nm)
 end
-function add_chunk!(batch::RawMomentBatch{T},chunk;method=:auto,workspace_limit=512<<20) where T
-    length(batch.states)==1 && return add_chunk!(only(batch.states),chunk;method,workspace_limit)
+function add_chunk!(batch::RawMomentBatch{T},chunk;method=:auto,workspace_limit=512<<20,signal_gain=nothing) where T
+    length(batch.states)==1 && return add_chunk!(only(batch.states),chunk;method,workspace_limit,signal_gain)
     state=first(batch.states);nm=length(batch.states)
     state.closed && throw(ArgumentError("moment batch is closed"))
     CUDA.device()==state.device || throw(ArgumentError("wrong CUDA device"))
@@ -109,6 +110,7 @@ function add_chunk!(batch::RawMomentBatch{T},chunk;method=:auto,workspace_limit=
     hasproperty(chunk,:eta) || throw(ArgumentError("HWP batch requires eta"))
     all(isfinite,chunk.eta) || throw(ArgumentError("HWP angles must be finite"))
     n=length(chunk.pixel);p=length(state.pixels)
+    signal_gain===nothing || length(signal_gain)==n || throw(DimensionMismatch("gain samples differ"))
     0<n<typemax(Int32) || throw(ArgumentError("chunk size outside Int32 range"))
     all(length(v)==n for v in values(chunk)) || throw(DimensionMismatch("geometry arrays differ"))
     owned=CuArray[];own(x)=(push!(owned,x);x)
@@ -127,7 +129,7 @@ function add_chunk!(batch::RawMomentBatch{T},chunk;method=:auto,workspace_limit=
         a=own(CuArray{T}(undef,selected));b=own(CuArray{T}(undef,selected));g=own(CuArray{T}(undef,selected))
         psi=own(CuArray{Float64}(undef,selected));packed_mod=own(CuArray{T}(undef,selected,nm))
         packed_spin=chosen==:direct ? own(CuArray{Complex{T}}(undef,selected)) : nothing
-        @cuda threads=256 blocks=min(cld(n,256),65535) pack_shared_hwp!(a,b,g,psi,packed_mod,packed_spin,cursor,chunk.pixel,chunk.alpha,chunk.beta,chunk.gamma,chunk.psi,chunk.eta,first(state.pixels),state.demodulate_hwp,modes)
+        @cuda threads=256 blocks=min(cld(n,256),65535) pack_shared_hwp!(a,b,g,psi,packed_mod,packed_spin,cursor,chunk.pixel,chunk.alpha,chunk.beta,chunk.gamma,chunk.psi,chunk.eta,first(state.pixels),state.demodulate_hwp,modes,signal_gain)
         if chosen==:direct
             @cuda threads=256 blocks=min(cld(r*q*nc*p,256),65535) direct_batch!(outputs,a,b,g,packed_spin,packed_mod,offsets,r,q,nc,plan.kappa,plan.nmax,plan.beta_max,p)
         else
