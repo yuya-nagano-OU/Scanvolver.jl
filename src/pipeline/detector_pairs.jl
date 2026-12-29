@@ -1,11 +1,13 @@
 """
     PreparedDetectorPair
 
-Two co-pointed polarization analyzers per supplied Q+ beam. Construct with
-`prepare_blm(...; detector_pair=:qpair)` or
-`prepare_hwp_blm(...; detector_pair=:upair)`, then pass to `convolve_to_hdf5`.
-`cp.numofbeam` counts supplied Q+ beams, and the output has one combined IQU
-map per supplied beam. The internal beams are ordered Q+/Q- or U+/U-.
+Matched pairs of co-pointed orthogonal analyzers, made from Q+ beams by
+[`prepare_blm`](@ref) or [`prepare_hwp_blm`](@ref) with `detector_pair=:qpair` or
+`:upair`. Pass it to [`convolve_to_hdf5`](@ref) in place of the beams.
+
+`mode` is `:qpair` or `:upair`, `source_numofbeam` the number of supplied Q+ beams,
+and `beams` holds the prepared analyzers in the order Q+/Q- or U+/U- for each of
+them.
 """
 struct PreparedDetectorPair{T,B<:Union{PreparedBlm{T},PreparedHWPBlm{T}}}
     beams::B
@@ -27,17 +29,16 @@ end
 """
     detector_pair_beams(blm; detector_pair=:qpair, input_basis=:teb)
 
-Make two raw beams from each Q+ beam, in consecutive pairs. Inputs use the
-same packed coefficients as `prepare_blm` (one matrix or a vector of matrices).
-The intensity pattern, including the orientation of an elliptical beam, is
-unchanged. Only the polarization response rotates: Q+/Q- by 0/90 degrees,
-or U+/U- by 45/135 degrees. Both analyzers share one pointing trajectory.
+Make the unprepared coefficients of two orthogonal analyzers from each Q+ beam.
+`blm` is one matrix or a vector of matrices, packed as for [`prepare_blm`](@ref).
+Returns a vector with two matrices per input beam, in consecutive order. The input
+is not modified.
 
-For T/E/B coefficients the rotation is E'=cos(2δ)E-sin(2δ)B,
-B'=sin(2δ)E+cos(2δ)B. Spin +/-2 coefficients acquire exp(+/-2iδ).
-The quarter-turn factors are exact; the input arrays are never modified.
-This models matched beams with identical intensity and opposite polarization
-response, not arbitrary beam mismatch or separate detector noise.
+The polarization direction is rotated about the beam axis by `δ` = 0° and 90° for
+`:qpair` (Q+/Q-), and by 45° and 135° for `:upair` (U+/U-):
+`E' = cos(2δ) E - sin(2δ) B` and `B' = sin(2δ) E + cos(2δ) B`, or a factor
+`exp(±2iδ)` on the spin ±2 rows. The intensity beam, including the orientation of an
+elliptical beam, does not change.
 """
 detector_pair_beams(blm::AbstractMatrix; kwargs...) =
     detector_pair_beams([blm]; kwargs...)
@@ -77,15 +78,13 @@ end
 """
     convolve_to_hdf5(cp, buffer, alm, pair::PreparedDetectorPair; output_path, kwargs...)
 
-Convolve a Q+/Q- or U+/U- pair for every supplied Q+ beam. Reuses the single
-`RingScanBuffer`, scan moments, ringD and sky synthesis for both analyzers.
-`beam_batch_size` counts source beams (pairs); `beam_ids` and `beam_metadata`
-describe source beams. Other keywords match the ordinary HDF5 driver.
+Convolve a matched Q+/Q- or U+/U- pair for every supplied Q+ beam, and write one
+combined map per sky and pair. Read a ring with [`read_group_ring_hdf5`](@ref).
 
-Output uses the detector-grouped HDF5 schema, with one IQU map per pair;
-read with `read_group_ring_hdf5`. The recorded hit count is the number of
-base-trajectory samples, not twice that number. Both analyzers have equal
-weight. A pair still needs scan-angle/HWP coverage to determine both Q and U.
+`beam_batch_size`, `beam_ids` and `beam_metadata` count the supplied Q+ beams. The
+other keywords are those of the method for single beams. The two analyzers have
+equal weight, and the recorded hit counts are those of the shared trajectory, not
+twice that number.
 """
 function convolve_to_hdf5(cp::ConvolutionParams, buffer::RingScanBuffer,
                           alm::PreparedAlm{T}, pair::PreparedDetectorPair{T};

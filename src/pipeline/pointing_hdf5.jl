@@ -1,14 +1,29 @@
 """
-    read_pointing_hdf5(path; pixels=:, skies=:, require_complete=true)
+    read_pointing_hdf5(path; pixels=:, skies=:, require_complete=true) -> NamedTuple
 
-Read an on-the-fly combined-map output, optionally using bounded contiguous
-pixel/sky ranges. A complete read requires both a successful run marker and all
-pixel-block commit markers. With `require_complete=false`, uncommitted pixels
-are marked by `committed_pixels=false`, maps are NaN and sufficient statistics
-are zero, even if an interrupted writer left values in those slots.
+Read a `maps.h5` file written by [`convolve_pointing_to_hdf5`](@ref) or
+[`merge_pointing_hdf5`](@ref). Falcons and a GPU are not needed.
 
-Returns a named tuple with map, raw sufficient statistics, block completion and
-provenance. Julia map axes are `(pixel, stokes, sky)`. This reader needs no Falcons.
+`pixels` (1-based, RING order) and `skies` select ranges such as `1:1024`; `:` reads all.
+An unfinished file raises an `ArgumentError`. With `require_complete=false` it is read
+anyway: pixels that were not computed are `false` in `committed_pixels`, `NaN` in `map`
+and zero in the other fields.
+
+The fields of the result, with `χ = ψ`, or `ψ + 2η` behind a HWP, are
+
+- `map`: I, Q and U, with the axes `(pixel, I/Q/U, sky)`. Unsolved pixels are `NaN`.
+- `hits`: number of samples, `(pixel, detector)`.
+- `weight_sum`: sum of the detector weights over the samples, `(pixel,)`.
+- `h2`, `h4`: weighted means of `exp(2iχ)` and `exp(4iχ)`, `(pixel,)`.
+- `inverse_condition`: reciprocal condition number of the map solution, `(pixel,)`.
+- `weighted_rhs`: weighted sums of the signal and of the signal times `exp(2iχ)`,
+  `(pixel, 2, sky)`.
+- `detector_psi2_sum`, `detector_psi4_sum`: sums of `exp(2iχ)` and `exp(4iχ)` for each
+  detector, `(pixel, detector)`.
+- `detector_hwp_modes`: HWP response used for each detector.
+- `committed_pixels`, `block_completed`, `block_hits_verified`, `run_state`: completion
+  records.
+- `provenance`, `fingerprint`: record of the configuration, inputs and source.
 """
 function read_pointing_hdf5(path::AbstractString;pixels=Colon(),skies=Colon(),require_complete::Bool=true)
     h5open(path,"r") do file

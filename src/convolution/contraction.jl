@@ -65,40 +65,23 @@ function _check_convolution_tile_inputs(
 end
 
 """
-    accumulate_convolution_tile_gemm_gpu!(
-        accumulated, sky_ring, effective_beam,
-    )
+    accumulate_convolution_tile_gemm_gpu!(accumulated, sky_ring, effective_beam)
 
-Contract one resident `l` tile over its shared `(spin, M, l)` axis and add the
-result into a caller-owned accumulator:
+Multiply sky and beam for one `l` tile and add the result to `accumulated`:
 
 ```math
 C_{i,j,p,w}\\mathrel{+}=\\sum_\\mu U_{i,\\mu,p}E_{\\mu,j,p,w}.
 ```
 
-Layouts:
+- `accumulated[sky, beam, pixel, scan_weight]`: result, allocated by the caller and set to
+  zero before the first tile.
+- `sky_ring[sky, term, pixel]`: from [`build_sky_ring_gpu`](@ref), restricted to the hit
+  pixels by [`select_active_sky_ring_gpu`](@ref).
+- `effective_beam[term, beam, pixel, scan_weight]`: from [`apply_beams_gemm_gpu`](@ref).
 
-- `sky_ring[sky, term, pixel]` — from `build_sky_ring_gpu`
-- `effective_beam[term, beam, pixel, scan_weight]` — from `apply_beams_gemm_gpu`
-- `accumulated[sky, beam, pixel, scan_weight]` — allocated by the caller
-
-`term` is the flattened `(spin, M, l)` index shared by both inputs: spin varies
-fastest in `(0,+2,-2)` order, then signed `M`, then `l` within the tile.
-`scan_weight` is `(s=0, s=2)`.
-
-One non-conjugating (`'N'`,`'N'`) strided batched GEMM per scan weight is
-issued, batched over pixels: both inputs are already in GEMM layout, so no
-packing kernel and no temporary device array are needed. `alpha=1` and
-`beta=1`, so successive `l` tiles accumulate into the same buffer, and a
-non-zero `accumulated` is added to rather than overwritten.
-
-Both weightings that the convolution needs are already present in the inputs
-and **must not be reapplied here**: the polarization weight `(1,1/2,1/2)` is
-applied inside `build_sky_ring_gpu`, and the complex conjugation of the beam
-coefficients is applied inside `prepare_blm`.
-
-Returns `accumulated`. The device is synchronized before returning, so the
-caller may free either input immediately.
+`term` combines `(spin, M, l)`: the spin runs fastest in the order `(0, +2, -2)`, then `M`,
+then `l`. The polarization weights and the complex conjugation of the beam are already
+contained in the inputs. Returns `accumulated` after the GPU has finished.
 """
 function accumulate_convolution_tile_gemm_gpu!(
     accumulated::CuArray{Complex{T},4},

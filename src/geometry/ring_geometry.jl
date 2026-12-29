@@ -1,11 +1,10 @@
 """
     RingGeometry
 
-The spatial geometry of one HEALPix ring in RING ordering.
-
-`phi_pixels` is ascending and equally spaced, which is what makes the inverse
-FFT in `build_sky_ring_gpu` exact. `theta` is constant across the ring, so one
-ringD stack serves every pixel of it.
+Position of one HEALPix ring in RING order, as returned by
+[`ring_geometry`](@ref). `ring` and `first_pixel` are 1-based, `pixel_count` is the
+number of pixels in the ring, `theta` its colatitude, and `phi_pixels` the
+longitudes of its pixel centres in ascending order, in radians.
 """
 struct RingGeometry
     ring::Int
@@ -58,9 +57,8 @@ end
 """
     ring_geometry(cp, ring) -> RingGeometry
 
-Build the colatitude and the ascending ring longitudes of one ring. The
-longitudes come from `pix2angRing`, so they are the exact pixel centres rather
-than a reconstructed grid.
+Geometry of ring number `ring`, in `1:ring_count(cp)`, at the output resolution of
+`cp`.
 """
 function ring_geometry(cp::ConvolutionParams, ring::Integer)
     ring_index = _check_ring_index(cp, ring)
@@ -115,20 +113,17 @@ end
     make_ring_angles(cp, geometry, phi, theta, psi; time_array=nothing)
         -> (active, angles)
 
-Bin one scan into the pixels of a single ring and build the per-pixel scan
-geometry.
+Collect the samples of one ring directly from pointing arrays, given as in
+[`build_ring_scan_buffer`](@ref). With `cp.HWP`, `time_array` is required, in
+seconds.
 
-Every sample is assigned to a pixel with `ang2pixRing`; samples outside this
-ring are ignored. Ring positions with at least one hit become `active`, and
-`angles[k]` is the `Angles` of the pixel at `active.positions[k]`. **The two are
-returned in the same ascending order**, which is what aligns the gathered sky
-ring with the effective beam along the pixel axis.
+`active` is an [`ActiveRingPixels`](@ref) with the hit pixels of the ring, and
+`angles[k]` the [`Angles`](@ref) of the pixel at `active.positions[k]`. A ring
+without samples gives `(nothing, Angles[])`. Needs a CUDA GPU, because `active` is stored
+there.
 
-Returns `(nothing, Angles[])` for a ring with no hits.
-
-This scans the whole time stream once per ring, so it is a correctness-first
-entry point for a single ring rather than the way to process a full sphere; a
-ring-bucketed scan buffer belongs to a later stage.
+Every call reads all samples. To process many rings, build a
+[`RingScanBuffer`](@ref) once and use the method that takes it.
 """
 function make_ring_angles(
     cp::ConvolutionParams,

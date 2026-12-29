@@ -230,12 +230,10 @@ function _check_scan_moment_gpu_dimensions(
 end
 
 """
-    scan_moments_direct_gpu(plan, angles) -> CuArray{Complex{T},5}
+    scan_moments_direct_gpu(plan, angles; hwp_mode=:constant, demodulate_hwp=false) -> CuArray
 
-Compute direct-sum scan moments for a vector of active pixels on the GPU.
-The result has layout `(scan_weight, beta_mode, q, n, pixel)`. This is the
-clear reference GPU path; optimized GEMM construction is intentionally kept
-separate.
+Scan moments of several pixels, summed sample by sample. The arguments and the result are
+those of [`scan_moments_gpu`](@ref). This method needs little memory beyond its result.
 """
 function scan_moments_direct_gpu(
     plan::ScanMomentPlan{T},

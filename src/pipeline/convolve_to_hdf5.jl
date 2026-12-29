@@ -424,31 +424,57 @@ function run_rings(layout, cp, buffer, alm::PreparedAlm{T}, blm, batches, path, 
 end
 
 """
-    convolve_to_hdf5(cp, buffer, prepared_alm, prepared_blm; output_path, ...)
+    convolve_to_hdf5(cp, buffer, alm, blm; output_path, kwargs...) -> String
 
-Persistent device contexts consume a dynamic ring queue. All skies remain on
-each GPU. Beam intermediates are batch-sized; only one ring's accumulators
-span all beams. Shared K/U are built once per l tile, not per beam batch.
+Convolve every sky with every beam along the scan in `buffer`, solve each pixel for
+I, Q and U, and write one map per sky and beam to a new HDF5 file. Returns the
+absolute path of the file. Needs a CUDA GPU.
 
-The output file is created only when `output_path` does not exist. Failures
-propagate after every GPU worker has joined; completed rings remain recorded
-in the partial file. This version records progress but does not auto-resume.
+- `cp`: [`ConvolutionParams`](@ref) that match the other inputs.
+- `buffer`: [`RingScanBuffer`](@ref) from [`build_ring_scan_buffer`](@ref).
+- `alm`: skies from [`prepare_alm`](@ref).
+- `blm`: beams from [`prepare_blm`](@ref), or from [`prepare_hwp_blm`](@ref) when
+  `cp.HWP` is true, with the same precision as `alm`.
 
-`beam_batch_size=:auto` (the default) takes the batch size from
-`plan_beam_batches`: batches of about 20 beams, the size a timing sweep found
-as fast as any larger one, reduced when the sky and beam counts, the multipole
-range and the free memory of the tightest device require it. The file records
-the value used.
-`devices=:auto` uses every CUDA device that has a Julia thread.
+Read a ring with [`read_ring_hdf5`](@ref).
 
-`memory_fraction=:auto` and `max_l_tile=:auto` (the defaults) size each tile from
-the memory model plus the cuFFT workspace cuFFT reports for that ring, up to 8
-multipoles wide: wider tiles measured no faster. If the device still runs
-out of memory, an automatic tile restarts that ring's tiles at half the width
-(`rings/tile_retries`). Numbers give the earlier fixed rule.
-Callbacks run serially; batch_callback receives a borrowed, ring-local CPU
-array after writing it, before that ring is marked complete. No full map is
-allocated or returned. Returns the absolute output path.
+Output and map solution:
+
+- `output_path`: file to create. Its directory must exist, and an existing file is
+  never overwritten.
+- `rings`: rings to process; by default all rings of the buffer.
+- `map_precision`: `Float32` or `Float64`; by default the precision of `alm`.
+- `rcond=1e-2`: a pixel is solved only if the reciprocal condition number of its
+  3×3 system is larger than this value.
+- `unseen=NaN`: value of pixels that have no samples or are not solved.
+- `sky_ids`, `beam_ids`: labels stored in the file; by default `"1"`, `"2"`, ...
+- `metadata`, `beam_metadata`: dictionaries stored in the file. Every value of
+  `beam_metadata` is a vector with one element per beam.
+
+Numerical settings and GPU use:
+
+- `beta_order=8`: number of Chebyshev polynomials within a pixel.
+- `devices=[0]`: CUDA device numbers, starting at 0. Julia needs one thread per device;
+  `:auto` uses as many devices as there are threads.
+- `beam_batch_size=:auto`: number of beams applied together.
+- `l_tile=:auto`, `max_l_tile=:auto`: number of multipoles processed together, and
+  its upper limit.
+- `memory_fraction=:auto`: share of the free GPU memory that the multipole tiles
+  may use, in `(0, 1]`.
+- `moment_method=:gemm`: `:gemm` or `:direct`; see [`scan_moments_gpu`](@ref).
+- `reclaim_interval=16`: number of rings after which each GPU returns cached memory;
+  0 disables this.
+
+Callbacks:
+
+- `progress_callback`: called with a named tuple of the ring record after each
+  finished ring.
+- `batch_callback`: called with `(; ring, pixels, beams, stokes)` after each written
+  batch. `stokes` has the axes `(sky, beam, I/Q/U, ring pixel)` and must be copied
+  if it is kept.
+
+[Runtime options](@ref) describes the automatic settings. If a run fails, the rings
+that were finished stay readable, but the run cannot be resumed.
 """
 function convolve_to_hdf5(cp::ConvolutionParams, buffer::RingScanBuffer,
                          alm::PreparedAlm{T}, blm::Union{PreparedBlm{T},PreparedHWPBlm{T}};

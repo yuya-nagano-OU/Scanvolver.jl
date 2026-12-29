@@ -1,10 +1,25 @@
 """
     Angles(cp; pix, φ, θ, ψ, time_array=nothing, hwp_angle=nothing, hwp_phase_rad=0, eps=1e-12)
 
-Per-sample local Euler angles for one HEALPix pixel. The pointing vectors
-`φ`, `θ`, and `ψ` must have equal lengths. With `cp.HWP`, provide measured
-`hwp_angle` samples or absolute `time_array` samples. Generated phases include
-`hwp_phase_rad`; explicit angles are used as supplied modulo 2π.
+Orientation of every sample of one HEALPix pixel relative to the pixel centre.
+[`make_ring_angles`](@ref) builds these for a whole ring. All angles are in
+radians.
+
+- `pix`: 1-based pixel index in RING order.
+- `φ`, `θ`: longitude and colatitude of each sample, as `Vector{Float64}`.
+- `ψ`: orientation of each sample. At `ψ = 0` the +x axis of the beam frame
+  points towards increasing `θ` (South), and `ψ` grows towards increasing `φ`
+  (East). See [Orientation angle](@ref).
+- `hwp_angle` or `time_array`: with `cp.HWP`, one of them is required. The first
+  gives the HWP angle of each sample. The second gives times in seconds, from
+  which the angle is `mod(2π * cp.HWP_rpm / 60 * t + hwp_phase_rad, 2π)`. If both
+  are given, `hwp_angle` is used.
+- `eps`: samples whose `sin(β)` is at most `eps` are treated as lying at the
+  pixel centre, where only `α + γ` is defined.
+
+The fields `α`, `β`, `γ` are the ZYZ Euler angles that satisfy
+`Rz(φ_pix) Ry(θ_pix) Rz(α) Ry(β) Rz(γ) = Rz(φ) Ry(θ) Rz(ψ)`. `η` holds the HWP
+angles and is empty without a HWP; `num` is the number of samples.
 """
 mutable struct Angles
     θ_pix::Float64

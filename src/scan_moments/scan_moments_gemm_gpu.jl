@@ -217,11 +217,11 @@ function _scan_moments_gemm_shape(
 end
 
 """
-    scan_moments_gemm_memory_bytes(plan, angles; hwp_mode, demodulate_hwp) -> Int128
+    scan_moments_gemm_memory_bytes(plan, angles; hwp_mode=:constant,
+                                   demodulate_hwp=false) -> Int128
 
-Return the estimated peak device bytes required by
-`scan_moments_gemm_gpu`, including the returned output, packed angles, and
-padded GEMM workspaces.
+Estimated peak GPU memory of [`scan_moments_gemm_gpu`](@ref) in bytes, including its
+result.
 """
 function scan_moments_gemm_memory_bytes(
     plan::ScanMomentPlan{T},
@@ -255,12 +255,12 @@ function scan_moments_gemm_memory_bytes(
 end
 
 """
-    scan_moments_gemm_gpu(plan, angles; hwp_mode, demodulate_hwp) -> CuArray{Complex{T},5}
+    scan_moments_gemm_gpu(plan, angles; hwp_mode=:constant, demodulate_hwp=false) -> CuArray
 
-Construct scan moments with reusable phase tables and one strided batched
-GEMM per `(scan_weight, beta_mode)`. Pixels are padded to the largest hit
-count in the supplied batch. This explicit entry point does not fall back;
-use `scan_moments_gpu` for automatic memory-aware recovery.
+Scan moments of several pixels, computed with batched matrix products. The arguments and
+the result are those of [`scan_moments_gpu`](@ref). This method is fast but needs
+workspace for the largest hit count of any pixel; see
+[`scan_moments_gemm_memory_bytes`](@ref).
 """
 function scan_moments_gemm_gpu(
     plan::ScanMomentPlan{T},
@@ -427,21 +427,19 @@ function scan_moments_gemm_gpu(
 end
 
 """
-    scan_moments_gpu(
-        plan, angles;
-        method=:gemm,
-        fallback_to_direct=true,
-        memory_fraction=0.8,
-    )
+    scan_moments_gpu(plan, angles; method=:gemm, fallback_to_direct=true,
+                     memory_fraction=0.8, hwp_mode=:constant,
+                     demodulate_hwp=false) -> CuArray
 
-Build scan moments on the GPU. GEMM is the default. Before allocation, the
-estimated GEMM peak memory is compared with `memory_fraction` of currently
-available device memory. If the estimate is too large, or a CUDA out-of-
-memory exception occurs, `fallback_to_direct=true` emits a warning and
-retries with `scan_moments_direct_gpu`.
+Scan moments of several pixels on the GPU. `angles` is a vector with the
+[`Angles`](@ref) of each pixel. The result has the axes
+`(scan_weight, beta_mode, q, n, pixel)`; the first four, `hwp_mode` and `demodulate_hwp`
+are described in [`scan_moments_cpu`](@ref).
 
-Set `method=:direct` to force the low-workspace reference kernel, or set
-`fallback_to_direct=false` to make GEMM memory failures explicit.
+`method` is `:gemm` ([`scan_moments_gemm_gpu`](@ref)) or `:direct`
+([`scan_moments_direct_gpu`](@ref)). If `:gemm` needs more than `memory_fraction` of the
+free GPU memory, or runs out of memory, the direct method is used with a warning; with
+`fallback_to_direct=false` an error is raised instead.
 """
 function scan_moments_gpu(
     plan::ScanMomentPlan{T},

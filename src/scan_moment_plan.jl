@@ -3,8 +3,15 @@ const _CHEBYSHEV_PRECISIONS = Union{Float32,Float64}
 """
     ScanMomentPlan(; kappa, nmax, beta_order, beta_max, precision=Float32)
 
-Configuration for a Fourier--Chebyshev scan representation. `beta_order`
-sets the number of first-kind Chebyshev nodes on `[0, beta_max]`.
+Truncation of the Fourier-Chebyshev representation of the scan within a pixel.
+[`automatic_scan_plan`](@ref) builds the plan that belongs to a
+[`ConvolutionParams`](@ref).
+
+- `kappa`: Fourier band; `q = M - n` runs over `-kappa:kappa`.
+- `nmax`: largest beam order; `n` runs over `-nmax:nmax`.
+- `beta_order`: number of Chebyshev polynomials on `[0, beta_max]`.
+- `beta_max`: largest distance of a sample from its pixel centre, in radians.
+- `precision`: `Float32` or `Float64`, the compute precision.
 """
 struct ScanMomentPlan{T<:_CHEBYSHEV_PRECISIONS}
     kappa::Int
@@ -103,11 +110,9 @@ end
 """
     automatic_beta_max(nside; precision=Float32)
 
-HEALPix's global centre-to-corner radius, rounded upward with a small
-allowance for Float64 rotation arithmetic and conversion to compute precision.
-This is the output-map resolution, not the beam-generation resolution.
-The allowance is 64 Float64 epsilons (radians) plus 8 relative compute epsilons.
-Actual local beta is still checked on every ring before constructing moments.
+Largest distance in radians between a sample and its pixel centre at the output
+resolution `nside`: the HEALPix centre-to-corner radius, rounded up by a small
+margin for rounding errors. The result has type `precision`.
 """
 function automatic_beta_max(nside::Integer; precision::Type=Float32)
     precision in (Float32, Float64) || throw(ArgumentError("precision must be Float32 or Float64"))
@@ -116,6 +121,13 @@ function automatic_beta_max(nside::Integer; precision::Type=Float32)
     return nextfloat(precision(radius + allowance))
 end
 
+"""
+    automatic_scan_plan(cp; beta_order=8, precision=Float32) -> ScanMomentPlan
+
+The [`ScanMomentPlan`](@ref) that belongs to `cp`: `kappa = cp.κ`,
+`nmax = calc_nmax(cp, cp.lstop)` and `beta_max` from
+[`automatic_beta_max`](@ref).
+"""
 function automatic_scan_plan(cp; beta_order::Integer=8, precision::Type=Float32)
     return ScanMomentPlan(
         kappa=cp.κ, nmax=calc_nmax(cp, cp.lstop), beta_order=beta_order,
