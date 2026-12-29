@@ -161,9 +161,9 @@ See [detector pairs](docs/src/man/detector_pairs.md) and
 - [HDF5 convolution and output](docs/src/man/hdf5_output.md): complete calls to
   `convolve_to_hdf5` and `convolve_detector_groups_to_hdf5`, runtime parameter
   defaults and tuning guidance, GPU scheduling, and the output-file schema.
-- [Tutorial notebook](notebook/tutorial.ipynb): generate a year of Falcons.jl
-  pointings in monthly chunks for a few rings, prepare harmonic inputs, run
-  GPU convolution, and read and plot the HDF5 results. See the
+- [Tutorial notebook](notebook/tutorial.ipynb): write the inputs and the
+  configuration, convolve a one-year scan with on-the-fly pointing, and plot
+  the I/Q/U maps next to the expected smoothed sky. See the
   [notebook setup](notebook/README.md) for its environment and GPU requirements.
 
 ## Current scope

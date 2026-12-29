@@ -151,6 +151,12 @@ julia --project=docs docs/examples/on_the_fly.jl /tmp/scanvolver-first-run
 It processes 3,153,600 samples and checks that all 768 pixels are solved. The
 toy sky has a unit monopole, so the printed mean of I is close to 1.
 
+The [tutorial notebook](https://github.com/yuya-nagano-OU/Scanvolver.jl/blob/main/notebook/tutorial.ipynb)
+goes through the same steps at nside 32 with a random sky, plots the maps, and
+compares them with the expected smoothed sky. Its
+[README](https://github.com/yuya-nagano-OU/Scanvolver.jl/blob/main/notebook/README.md)
+describes the setup.
+
 ## Next steps
 
 - [On-the-fly pointing](man/gpu_pointing.md): all configuration keys, memory,
