@@ -175,6 +175,7 @@ See [detector pairs](docs/src/man/detector_pairs.md) and
   recommended planner settings.
 - [Rotating HWP convolution](docs/src/man/hwp_convolution.md): Mueller mixing, 0f/2f/4f focal-plane Mueller tables in the form of Patanchon et al., the `2ψ+4η` convention, phase-bearing scans, and V=0 scope.
 - [Real Stokes spin reduction](docs/src/man/spin_reduction.md): independent sky modes, real contraction and memory accounting.
+- [Instrument systematics](docs/src/man/systematics.md): detector-frame pointing and signal gain errors with nominal mapmaking.
 - [Kappa estimation](docs/src/man/kappa_estimation.md): choose a candidate Fourier band
   with `estimate_kappa(; nside, lmax, nmax)` on the CPU (default `ε=1e-5`,
   optionally the sole positional argument), including
