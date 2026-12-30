@@ -788,3 +788,15 @@ method and with the direct Wigner sum of the gain test. It covers every HWP
 response, gain and polarization angle errors, one seed per sky, several seeds
 on one sky, split rings, interrupted and resumed runs, Float32, and the
 settings that must be rejected. With two GPUs it also checks a parallel run.
+
+| Case | Maximum difference from the operator method | From the direct sum |
+| --- | ---: | ---: |
+| No HWP | 4.0e-14 | 3.3e-14 |
+| No HWP, detector weight 0.7 | 3.3e-14 | 3.4e-14 |
+| Ideal HWP | 5.3e-16 | 7.7e-15 |
+| Ideal HWP, no pointing error | 7.1e-16 | 8.8e-15 |
+| Fourier HWP | 6.7e-16 | 7.7e-15 |
+| Time-dependent gain, no HWP | 2.3e-14 | 3.3e-14 |
+| Gain delta, Fourier HWP | 5.4e-17 | 1.6e-16 |
+| Polarization angle error, ideal HWP | 6.4e-16 | 7.7e-15 |
+| Polarization angle delta, no HWP | 5.0e-17 | 4.6e-17 |
