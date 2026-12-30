@@ -775,3 +775,85 @@ The first-order covariance was evaluated on each of the CMB, 140-GHz
 and 402-GHz runs. The result directory contains the combined summary JSON, direct first-order position
 covariance, foreground and frequency comparison JSON, spectra,
 GPU verification, representative maps and 18 figures.
+
+## Local-signal method
+
+```bash
+run=$(mktemp -d)
+julia --project=notebook validation/systematics/test_local_signal.jl "$run"
+```
+
+The test compares `convolution.method = "local_signal"` with the operator
+method and with the direct Wigner sum of the gain test. It covers every HWP
+response, gain and polarization angle errors, Q and U pairs, several detectors
+with one or more beams, one seed per sky, several seeds on one sky, split rings,
+interrupted and resumed runs, Float32, and the settings that must be rejected.
+With two GPUs it also checks a parallel run.
+
+| Case | Maximum difference from the operator method | From the direct sum |
+| --- | ---: | ---: |
+| No HWP | 4.0e-14 | 3.3e-14 |
+| No HWP, detector weight 0.7 | 3.3e-14 | 3.4e-14 |
+| Ideal HWP | 5.3e-16 | 7.7e-15 |
+| Ideal HWP, no pointing error | 7.1e-16 | 8.8e-15 |
+| Fourier HWP | 6.7e-16 | 7.7e-15 |
+| Time-dependent gain, no HWP | 2.3e-14 | 3.3e-14 |
+| Gain delta, Fourier HWP | 5.4e-17 | 1.6e-16 |
+| Polarization angle error, ideal HWP | 6.4e-16 | 7.7e-15 |
+| Polarization angle delta, no HWP | 5.0e-17 | 4.6e-17 |
+| Q or U pair, no HWP | 3.9e-16 | 7.8e-15 |
+| Q pair, different gains, ideal HWP | 5.6e-16 | 7.8e-15 |
+| U pair, different gains, Fourier HWP | 4.4e-16 | 7.8e-15 |
+| Two detectors, no HWP | 1.6e-15 | 1.1e-14 |
+| Three detectors with their own errors, ideal HWP | 7.8e-16 | 8.5e-15 |
+| Two U pairs, Fourier HWP | 4.4e-16 | 9.9e-15 |
+| Two Q pairs with two polarization angles, ideal HWP | 4.4e-16 | 1.0e-14 |
+
+Full-size checks: nside 512, lmax 1200, one detector, one year at 5 Hz, circular
+beam, ideal HWP, Float64, on one RTX A6000.
+
+| Comparison | Pixels | Maximum I/Q/U difference | RMS difference |
+| --- | ---: | ---: | ---: |
+| Fixed offset, complete operator run | 3,145,728 | 8.0e-12 | 7.7e-14 |
+| 10-arcsec jitter, one of three seeds, operator run with that seed | 7,712 | 1.3e-10 | 1.4e-11 |
+
+The second row uses different beta intervals in the two runs, so it is limited
+by `pointing_wigner_atol = 1e-10`. Maps of two seeds differ by an RMS of
+0.09 to 0.18.
+
+| Run | Wall time |
+| --- | ---: |
+| One sky, one error | 293 s |
+| One sky, three seeds | 285 s |
+| Eight skies with eight seeds, scaled from every eighth pixel block | 874 s |
+
+The same check for detector pairs and several detectors used every eighth pixel
+block, with 10-arcsec jitter and one sky. Two operator blocks of 2,048 pixels
+inside them were compared, and the hits were equal. The full-sky times are scaled
+from the measured blocks.
+
+| Detectors | Maximum difference | RMS difference | Full sky |
+| --- | ---: | ---: | ---: |
+| One Q pair | 2.6e-13 | 4.0e-14 | 270 s |
+| Two U pairs, different gains | 3.5e-13 | 4.9e-14 | 282 s |
+| Four detectors, one beam | 4.6e-13 | 5.6e-14 | 298 s |
+| Two detectors, two polarization angles | 3.4e-13 | 5.6e-14 | 450 s |
+
+Another detector with the same beam adds only its reading. Another beam or
+polarization angle repeats the combination of sky and beam.
+
+Asymmetric beams were run over the full sky with the same scan, 10-arcsec jitter
+and one sky. Eight operator blocks from the north to the south pole, 11,808 pixels
+in total, were compared, and the hits and valid pixels were equal. The weakly
+asymmetric beam adds small `n = 0, 1, 2` terms in T, E and B to the circular beam.
+The elliptical beam is a Gaussian with axis ratio 1.1 and the geometric mean width
+of the circular beam, kept up to `n = 4`.
+
+| Beam | Detectors | `bnmax` | Maximum difference | RMS difference | Full sky | Estimated memory |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Weakly asymmetric | One detector | 2 | 5.3e-13 | 6.7e-14 | 488 s | 5.98 GiB |
+| Elliptical | One Q pair | 4 | 3.4e-13 | 4.0e-14 | 523 s | 6.48 GiB |
+
+These times are measured, not scaled. On every eighth pixel block, the maps of the
+Q pair with the elliptical beam differ from those with the circular beam by an RMS
+of 0.45 in I and 0.02 in Q and U.

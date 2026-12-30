@@ -9,6 +9,7 @@ plan = plan_pointing_convolution(cfg, inputs)
 summary = convolve_pointing_to_hdf5(cfg, inputs, output; plan.options...)
 ```
 
+Both values of [`convolution.method`](@ref "Convolution method") support pairs.
 With a scan buffer, the same physical model is selected during beam preparation;
 see [HDF5 output](hdf5_output.md#Matched-Q-or-U-pairs-from-one-beam).
 
@@ -27,6 +28,9 @@ remains available for beam mismatch. A pair still needs scan-angle/HWP
 coverage to determine both Q and U.
 
 ## Reuse and arithmetic
+
+This section describes `method = "operator"`. `"local_signal"` uses the same I and
+P beams and the same statistics.
 
 Let I be the intensity-only beam and P the polarized part of the Q+ beam,
 rotated by 45 degrees for `upair`. The pair beams are I+P and I-P.

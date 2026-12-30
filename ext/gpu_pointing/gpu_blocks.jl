@@ -90,7 +90,11 @@ function coverage_kernel!(minimum_pixel,maximum_pixel,pixels,block_size)
     return nothing
 end
 
-"Build conservative per-detector coverage with one GPU scan and bounded host metadata."
+"""
+Build conservative per-detector coverage with one GPU scan and bounded host metadata.
+`other_errors` lists further pointing errors of the same scan. They hit the same
+nominal pixels, and only their largest beta is checked and measured.
+"""
 @inline function pixel_block_index(ends,pixel)
     lo=1;hi=length(ends)
     while lo<hi
@@ -111,7 +115,7 @@ function block_hits_kernel!(hits,ends,pixels)
 end
 
 function build_coverage(plan,grid,block_size::Integer;detector::Int=1,pixel_blocks=nothing,
-                        pointing_error=nothing,beta_limit::Real=Inf,measurement_fingerprint=nothing)
+                        pointing_error=nothing,beta_limit::Real=Inf,measurement_fingerprint=nothing,other_errors=())
     signature=scan_signature(plan,grid,detector)
     0<block_size<=plan.max_chunk_samples || throw(ArgumentError("invalid coverage block size"))
     nblocks=cld(plan.nsamples,block_size)
@@ -149,6 +153,15 @@ function build_coverage(plan,grid,block_size::Integer;detector::Int=1,pixel_bloc
             end
             offset=(first_sample-1)÷block_size
             lows[offset+1:offset+nb]=Array(lo);highs[offset+1:offset+nb]=Array(hi)
+            for other_error in other_errors
+                other=geometry_chunk(plan,grid,range;detector,pointing_error=other_error,beta_limit,
+                    measure_joint_beta=measurement_fingerprint!==nothing)
+                try
+                    observed_beta_max===nothing || (observed_beta_max=max(observed_beta_max,Float64(maximum(other.beta))))
+                finally
+                    CUDA.synchronize();free_chunk!(other)
+                end
+            end
         finally
             CUDA.synchronize()
             lo===nothing || CUDA.unsafe_free!(lo);hi===nothing || CUDA.unsafe_free!(hi);free_chunk!(chunk)

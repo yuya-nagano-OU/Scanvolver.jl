@@ -11,6 +11,7 @@ using ..GPUWorkPlanning,..StreamingSkyBank,..PointingCheckpoints,..PointingHWPCo
 const SV=Scanvolver
 export convolve_case,observation,save_coverage,load_coverage,plan_case
 include("problem_setup.jl")
+include("local_signal_blocks.jl")
 
 function coordinate_system(cfg)
     frame=cfg["scan"]["output_coordinates"]
@@ -232,7 +233,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     !resume && any(ispath,(target,summary_path)) && throw(ArgumentError("output exists; use explicit resume"))
     band_limit>=0 || throw(ArgumentError("band_limit must be nonnegative"))
     previous=CUDA.device();CUDA.device!(device)
-    (;h,c,dets,ndet,T,use_hwp,weights,bank,sky_cache,observations,beam_bank,nsky,batch_size,physical_cp,beam_indices,beam_keys,polarization_angles,groups,mode_limit,group_moment_buffers,moment_buffers,beam_cache,cp,mp,pointing_errors,gain_errors,gain_delta,gain_channels,pointing_error_max,requested_cp,requested_order,pointing_atol,pointing_reservation,reference,reference_science)=prepare_case_problem(cfg,input_dir;sky_batch_size,group_beams,detector_order,beam_cache_budget,sky_cache_budget)
+    (;h,c,dets,ndet,T,use_hwp,weights,bank,sky_cache,observations,beam_bank,nsky,batch_size,physical_cp,beam_indices,beam_keys,polarization_angles,groups,mode_limit,group_moment_buffers,moment_buffers,beam_cache,cp,mp,pointing_errors,gain_errors,gain_delta,gain_channels,pointing_error_max,requested_cp,requested_order,pointing_atol,pointing_reservation,reference,reference_science,method,maps,nmaps,local_orders,maps_per_sky)=prepare_case_problem(cfg,input_dir;sky_batch_size,group_beams,detector_order,beam_cache_budget,sky_cache_budget)
     pair_mode=detector_pair_mode(cfg)
     pair_phase=pair_mode===:upair ? (use_hwp ? -im : im) : 1
     available_budget=floor(Int,0.8*SV._available_device_bytes())
@@ -262,21 +263,21 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
         execution_plan===nothing || decode_execution_layout(execution_plan)==saved.blocks ||
             throw(ArgumentError("execution plan differs from the saved checkpoint layout"))
         work=restore_pixel_blocks(cp,mp,saved.blocks,saved.l_tile;budget_bytes=device_budget_bytes,
-                                  chunk_capacity,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,gain_channels,verify_hits=true,plan_cache_budget)
+                                  chunk_capacity,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,gain_channels,verify_hits=true,plan_cache_budget,local_orders,maps_per_sky)
     elseif reference!==nothing
         blocks=reference.blocks
         execution_plan===nothing || decode_execution_layout(execution_plan)==blocks ||
             throw(ArgumentError("execution layout differs from the reference pointing plan"))
         work=restore_pixel_blocks(cp,mp,blocks,reference.l_tile;budget_bytes=device_budget_bytes,
-                                  chunk_capacity,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,gain_channels,verify_hits=true,plan_cache_budget)
+                                  chunk_capacity,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,gain_channels,verify_hits=true,plan_cache_budget,local_orders,maps_per_sky)
         work.max_pixels<=max_pixels || throw(ArgumentError("reference blocks exceed max_pixels"))
     elseif execution_plan!==nothing
         blocks=decode_execution_layout(execution_plan)
         work=restore_pixel_blocks(cp,mp,blocks,l_tile;budget_bytes=device_budget_bytes,
-                                  chunk_capacity,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,gain_channels,verify_hits=true,plan_cache_budget)
+                                  chunk_capacity,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,gain_channels,verify_hits=true,plan_cache_budget,local_orders,maps_per_sky)
     else
         work=plan_pixel_blocks(cp,mp;band_rings,max_pixels,budget_bytes=device_budget_bytes,
-                               chunk_capacity,l_tile,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,gain_channels,verify_hits=true,plan_cache_budget)
+                               chunk_capacity,l_tile,workspace_limit,precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,gain_channels,verify_hits=true,plan_cache_budget,local_orders,maps_per_sky)
     end
     requested_l_tile=l_tile
     l_tile=work.l_tile
@@ -290,7 +291,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     # an existing checkpoint is opened for writing. Not part of the fingerprint.
     disk=nothing
     if disk_space_check || disk_space_only
-        layout=disk_layout(cfg,nsky,length(work.blocks),observations,coverage_block)
+        layout=disk_layout(cfg,nmaps,length(work.blocks),observations,coverage_block)
         disk=SV.disk_space_report(SV.pointing_disk_requirement(output_dir;layout...,coverage=true);
             probe=disk_space_probe,context="pointing output $(abspath(output_dir))")
         disk_space_only && return merge(disk,(;layout))
@@ -304,8 +305,9 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
         throw(ArgumentError("execution plan input, config, source or execution parameters changed; plan again before a new run"))
     setup_started=wall_started
     grid=writer=device_table=rd=plan_cache=nothing;completed=false
+    basis_slot=LocalBasisSlot()
     try
-    writer=open_checkpoint(target,12h["nside"]^2,ndet,nsky,work.blocks,fingerprint,provenance;resume,verify_hits=true)
+    writer=open_checkpoint(target,12h["nside"]^2,ndet,nmaps,work.blocks,fingerprint,provenance;resume,verify_hits=true)
     file,ds,run_state=writer.file,writer.ds,writer.state
     done=read(writer.done)
     gain_metadata=SV._gain_run_metadata(cfg,gain_errors)
@@ -349,6 +351,10 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     end
     gain_metadata===nothing || SV._write_gain_run_metadata!(file,gain_metadata)
     angle_metadata===nothing || SV._write_polarization_angle_metadata!(file,angle_metadata)
+    if method===:local_signal
+        HDF5.attributes(file)["convolution_method"]=String(method)
+        HDF5.attributes(file)["map_sky_index"]=[m.sky for m in maps]
+    end
     HDF5.attributes(file)["interpolation_anchors"]="analytic anchor pairs evaluated on GPU; no CPU anchor upload"
     HDF5.attributes(file)["weighted_rhs_convention"]=use_hwp ?
         "raw sum w*S, raw sum w*S*exp(2im*(psi+2eta)); eta in each detector beam focal plane" :
@@ -371,10 +377,15 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     counts=Dict("prepass_samples"=>0,"generated_samples"=>0,"selected_hits"=>0,"block_metadata_upload_bytes"=>0,
                 "coverage_metadata_bytes"=>0,"cached_metadata_bytes"=>0,"gemm_chunks"=>0,"direct_chunks"=>0,
                 "operator_builds"=>0,"beam_applications"=>0,"moment_states"=>0,"moment_basis_builds"=>0,"beam_group_applications"=>0,"sky_batch_uploads"=>0,"ringd_builds"=>0,"hit_checks"=>0)
+    if method===:local_signal
+        merge!(timing,Dict("local_signal"=>0.0,"signal_read"=>0.0))
+        merge!(counts,Dict("local_signal_builds"=>0,"signal_reads"=>0))
+    end
     counts["selected_hits"]=sum(read(writer.hits)[done.==1])
     footprint=Dict("max_pixel_block"=>0,"max_moment_bytes"=>0,"max_operator_sum_bytes"=>0,
                    "max_gemm_workspace_bytes"=>0,"max_geometry_bytes"=>0,"max_sky_batch_count"=>0,"max_sky_bank_bytes"=>0)
     footprint["max_gemm_workspace_estimate_bytes"]=0
+    method===:local_signal && (footprint["max_local_signal_bytes"]=0)
     cached=Dict{Int,CoverageTable}();coverage_paths=String[]
     start=time();band_records=Any[];last_ringd_ring=0
     observed_beta_max=0.0
@@ -391,8 +402,9 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                         cv.signature==scan_signature(plan,grid,1) || throw(ArgumentError("cached coverage does not match this observation"))
                     else
                         measurement=pointing_reservation===nothing ? nothing : fingerprint
+                        errors=maps===nothing ? [pointing_errors[d]] : detector_errors(maps,d)
                         elapsed=@elapsed cv=build_coverage(plan,grid,coverage_block;pixel_blocks=work.blocks,
-                            pointing_error=pointing_errors[d],beta_limit=reserved_mp.beta_max,
+                            pointing_error=first(errors),other_errors=errors[2:end],beta_limit=reserved_mp.beta_max,
                             measurement_fingerprint=measurement)
                         timing["coverage"]+=elapsed;save_coverage(path,cv)
                         counts["prepass_samples"]+=plan.nsamples
@@ -430,7 +442,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
         end
         setup_table_started=time()
         table=build_wigner_chebyshev_table_cpu(cp,mp)
-        device_table=upload_wigner_table_gpu(table)
+        method===:operator && (device_table=upload_wigner_table_gpu(table))
         rd=ringd_context(cp;precision=T)
         context=(device=device,table=device_table,ringd=rd)
         timing["setup"]+=time()-setup_table_started
@@ -441,6 +453,14 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
             first_ring,last_ring=block.first_ring,block.last_ring
             first_pixel,last_pixel=block.first_pixel,block.last_pixel
             pixels=first_pixel:last_pixel;pcount=length(pixels)
+            if method===:local_signal
+                result=local_signal_block!((;cp,mp,T,table,basis_slot,beam_cache,beam_keys,groups,pair_mode,
+                    pair_phase=pair_mode===:none ? nothing : pair_phase,ringd_context=rd,grid,plan_cache,
+                    coverage=d->haskey(cached,d) ? cached[d] : load_coverage(coverage_paths[d]),
+                    maps,bank,sky_cache,batch_size,l_tile,writer,weights,gain_errors,gain_delta,rcond=Float64(c["rcond"]),
+                    selection,chunk_capacity,timing,counts,footprint),band_number,block)
+                counts["selected_hits"]+=result.hits;valid_pixels+=result.valid
+            else
             terms_per_l=3*(2Int(context.table.Mmax)+1);all_terms=terms_per_l*(cp.lstop-cp.lstart+1)
             owned=CuArray[]
             own(a)=(push!(owned,a);a)
@@ -698,6 +718,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
             finally
                 CUDA.synchronize();foreach(CUDA.unsafe_free!,owned)
             end
+            end
             commit_block!(writer,band_number,counts["selected_hits"]-selected_before,valid_pixels-valid_before;hit_checked=true)
             done[band_number]=1
             progress_callback===nothing || progress_callback((;block=band_number,first_pixel,last_pixel))
@@ -716,7 +737,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                      "wall_seconds"=>wall,"started_unix"=>wall_started,"finished_unix"=>time(),
                      "reclaim_per_band"=>reclaim_per_band,"timing_seconds"=>timing,"counts"=>counts,
                      "footprint_payload_bytes"=>footprint,"band_rings"=>band_rings,"coverage_block"=>coverage_block,
-                     "selection"=>String(selection),"num_skies"=>nsky,"sky_batch_size"=>batch_size,"chunk_capacity"=>chunk_capacity,"l_tile"=>l_tile,
+                     "selection"=>String(selection),"convolution_method"=>String(method),"num_skies"=>nsky,"num_maps"=>nmaps,"sky_batch_size"=>batch_size,"chunk_capacity"=>chunk_capacity,"l_tile"=>l_tile,
                      "detector_order"=>detector_order,"group_beams"=>group_beams,"detector_groups"=>groups,"moment_buffers"=>moment_buffers,"group_moment_buffers"=>group_moment_buffers,"group_moment_precision"=>group_moment_buffers>0 ? "Float64" : "none","valid_pixels"=>valid_pixels,"bands"=>band_records,
                      "hwp_enabled"=>use_hwp,"hwp_response"=>cfg["scan"]["hwp"],
                      "detector_pair"=>String(pair_mode),"analyzers_per_trajectory"=>pair_mode===:none ? 1 : 2,
@@ -757,6 +778,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                     rd===nothing || free_ringd_context!(rd)
                 end
             finally
+                free_basis!(basis_slot)
                 if device_table!==nothing
                     CUDA.unsafe_free!(device_table.coefficients);CUDA.unsafe_free!(device_table.pair_lookup)
                 end
