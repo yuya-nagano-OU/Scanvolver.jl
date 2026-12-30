@@ -63,6 +63,8 @@ function local_signal_block!(run,block_number,block)
     hits=weights=h2=h4=nothing;valid=0;ringd_ring=fft_pixels=0
     try
         statistics=own(CUDA.zeros(Float64,pcount,5))
+        widest=maximum(ring_geometry(cp,ring).pixel_count for ring in block.first_ring:block.last_ring)
+        workspace=map(own,SV._local_signal_workspace(basis,l_tile,widest))
         for skies in sky_batches(bank,batch_size)
             sky_cp=ConvolutionParams(cp;numofsky=length(skies))
             selected=findall(map->map.sky in skies,maps)
@@ -94,7 +96,7 @@ function local_signal_block!(run,block_number,block)
                         tiles=SV._local_signal_tiles(basis,ringd_context.ringd,l_tile)
                         for slot in eachindex(skies)
                             SV._build_local_signal!(signal,slot,first(pixels),ring_pixels,basis,ringd_context.ringd,
-                                                    tiles,alm,slot,geometry,fft_plans)
+                                                    tiles,alm,slot,geometry,fft_plans,workspace)
                             counts["local_signal_builds"]+=1
                         end
                     end

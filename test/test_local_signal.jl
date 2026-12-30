@@ -8,6 +8,7 @@ SV._local_launch!(::Array, f, count, args...) = foreach(i -> f(i, args...), 1:co
 SV._local_add!(array::Array, index, value) = (array[index] += value; nothing)
 SV._local_sync(::Array) = nothing
 SV._local_free!(::Array) = nothing
+SV._local_slice(buffer::Vector, dims) = Array(reshape(view(buffer, 1:prod(dims)), dims))
 function SV._local_gemm!(C::SubArray{T,3,<:Array}, A, B) where {T}
     for k in axes(C, 3)
         @views mul!(C[:, :, k], A[:, :, k], B[:, :, k], true, true)
@@ -99,8 +100,11 @@ function local_signal_test_rhs(case; l_tile, to_device=identity, pixels=nothing,
     gain === nothing || (chunk = merge(chunk, (; gain_mean=gain)))
     device_chunk = map(to_device, chunk)
     tiles = Scanvolver._local_signal_tiles(basis, device_ringd, l_tile)
+    # Leftovers of another ring or sky in the scratch arrays must not matter.
+    workspace = Scanvolver._local_signal_workspace(basis, l_tile, geometry.pixel_count + 3)
+    foreach(array -> fill!(array, NaN), workspace)
     Scanvolver._build_local_signal!(signal, 1, first(pixels), pixels, basis, device_ringd, tiles,
-        device_alm, 1, geometry, plans)
+        device_alm, 1, geometry, plans, workspace)
     Scanvolver._read_local_signal!(rhs, 1, basis, signal, 1, device_chunk, first(pixels))
     Scanvolver._add_scan_statistics!(statistics, device_chunk, first(pixels))
     result = (; rhs=Array(rhs)[:, :, 1], statistics=Array(statistics), basis, tiles)

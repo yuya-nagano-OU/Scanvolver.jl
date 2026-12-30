@@ -61,6 +61,14 @@ _local_free!(array::CuArray) = CUDA.unsafe_free!(array)
 # A contiguous view is a CuArray that keeps the storage of its parent alive.
 _local_free_view!(array) = array isa CuArray ? CUDA.unsafe_free!(array) : nothing
 
+"The start of the vector `buffer` as an array of size `dims`; free it as a view."
+function _local_slice(buffer::CuVector, dims)
+    flat = view(buffer, 1:prod(dims))
+    slice = reshape(flat, dims)
+    _local_free_view!(flat)
+    return slice
+end
+
 "Add `A * B` to `C` for every index of the third axis."
 function _local_gemm!(C, A, B)
     unit = one(eltype(C))
@@ -273,13 +281,29 @@ end
 end
 
 """
+Scratch arrays of `_build_local_signal!` for rings of up to `pixel_count` pixels.
+Allocate them once for many rings and skies: temporaries of a different size in
+every ring make the memory pool keep far more than the live arrays.
+"""
+function _local_signal_workspace(basis::_LocalSignalBasis{T}, l_tile::Int, pixel_count::Int) where {T}
+    beta_order, l_count, batch_count = size(basis.coefficients)
+    width = 2(2basis.lstop + 1)
+    return (
+        orders=similar(basis.coefficients, T, beta_order, width, batch_count),
+        spectrum=similar(basis.coefficients, T, min(l_tile, l_count) * width * batch_count),
+        ring_values=similar(basis.beam, Complex{T}, pixel_count * beta_order * batch_count),
+    )
+end
+
+"""
 Write the local expansion of one sky on the pixels `pixels` of one ring to
 `signal[r, batch, pixel - first_pixel + 1, slot]`. `tiles` comes from
-`_local_signal_tiles` for the same `ringd`, and `alm` has the axes of `GPUAlm`.
+`_local_signal_tiles` for the same `ringd`, `alm` has the axes of `GPUAlm`, and
+`workspace` comes from `_local_signal_workspace`.
 """
 function _build_local_signal!(signal, slot::Int, first_pixel::Int, pixels::UnitRange{Int},
                               basis::_LocalSignalBasis{T}, ringd, tiles, alm, sky_index::Int,
-                              geometry::RingGeometry, fft_plans) where {T}
+                              geometry::RingGeometry, fft_plans, workspace) where {T}
     beta_order, _, batch_count = size(basis.coefficients)
     size(signal)[1:2] == (beta_order, batch_count) && size(alm, 3) >= sky_index >= 1 ||
         throw(DimensionMismatch("the local signal does not match its basis or sky"))
@@ -290,12 +314,12 @@ function _build_local_signal!(signal, slot::Int, first_pixel::Int, pixels::UnitR
     batch_count == 0 && return nothing
     lstart, lstop = basis.lstart, basis.lstop
     phi0 = _check_ring_longitudes(geometry.phi_pixels)
-    orders = spectrum = ring_values = nothing
+    orders = fill!(workspace.orders, 0)
+    ring_values = nothing
     try
-        orders = fill!(similar(basis.coefficients, T, beta_order, 2(2lstop + 1), batch_count), 0)
         for (; l_first, l_last, m_last) in tiles
             l_count, m_count = l_last - l_first + 1, 2m_last + 1
-            spectrum = similar(basis.coefficients, T, l_count, 2m_count, batch_count)
+            spectrum = _local_slice(workspace.spectrum, (l_count, 2m_count, batch_count))
             _local_launch!(spectrum, _local_signal_spectrum!, l_count * m_count * batch_count,
                 spectrum, ringd, alm, basis.beam, basis.batch_group, basis.batch_M,
                 sky_index, l_first, lstart, basis.Mmax, m_last)
@@ -304,14 +328,10 @@ function _build_local_signal!(signal, slot::Int, first_pixel::Int, pixels::UnitR
             try
                 _local_gemm!(target, coefficients, spectrum)
             finally
-                _local_sync(orders)
-                _local_free_view!(target)
-                _local_free_view!(coefficients)
-                _local_free!(spectrum)
-                spectrum = nothing
+                foreach(_local_free_view!, (target, coefficients, spectrum))
             end
         end
-        ring_values = similar(basis.beam, Complex{T}, geometry.pixel_count, beta_order, batch_count)
+        ring_values = _local_slice(workspace.ring_values, (geometry.pixel_count, beta_order, batch_count))
         _local_launch!(ring_values, _local_signal_fold!, length(ring_values),
             ring_values, orders, lstop, phi0)
         _local_ifft!(ring_values, fft_plans)
@@ -321,7 +341,7 @@ function _build_local_signal!(signal, slot::Int, first_pixel::Int, pixels::UnitR
         return nothing
     finally
         _local_sync(signal)
-        foreach(array -> array === nothing || _local_free!(array), (orders, spectrum, ring_values))
+        ring_values === nothing || _local_free_view!(ring_values)
     end
 end
 
