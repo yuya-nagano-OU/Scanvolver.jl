@@ -139,9 +139,9 @@ See [detector pairs](docs/src/man/detector_pairs.md) and
 
 ## Documentation
 
-- [Documentation site (dev)](https://yuya-nagano-ou.github.io/Scanvolver.jl/dev/):
-  the Documenter site built from `main`; `stable/` appears with the first tagged
-  release. Sources are in [docs/src](docs/src/index.md); build locally with
+- Documentation site: [stable](https://yuya-nagano-ou.github.io/Scanvolver.jl/stable/)
+  for the latest release and [dev](https://yuya-nagano-ou.github.io/Scanvolver.jl/dev/)
+  for `main`. Sources are in [docs/src](docs/src/index.md); build locally with
   `julia --project=docs docs/make.jl`.
 - [Matched Q/U detector pairs](docs/src/man/detector_pairs.md): one Q+ beam and
   one trajectory per pair, shared scan-buffer or GPU on-the-fly execution.
@@ -206,7 +206,7 @@ Pkg.test()
 
 GPU tests run when `CUDA.functional()` is true and otherwise skip their GPU
 bodies. With two functional RTX A6000 GPUs (Julia 1.12.6, CUDA.jl 6.5.1), the
-package tests at `a215b37` passed 5,949 assertions. The two-GPU cases of the
+v0.3.0 package tests passed all 6,549 assertions. The two-GPU cases of the
 HDF5 tests run only with at least two devices and two Julia threads, for
 example `Pkg.test(julia_args=["--threads=2"])`. The on-the-fly pointing tests
 live in `validation/gpu_pointing_geometry` and run separately (see its README).
