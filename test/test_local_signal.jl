@@ -39,9 +39,10 @@ function local_signal_test_case(; lmax, bnmax, kappa, beta_order, ring, hwp, pre
         HWP=has_hwp, HWP_rpm=has_hwp ? 46.0 : nothing)
     raw_sky, raw_beam = local_signal_test_harmonics(lmax, 0.2), local_signal_test_harmonics(lmax, 0.9)
     mueller = [1 .01 .002 0; .012 .99 .003 0; -.004 .002 -.97 0; 0 0 0 -.9]
-    beam = hwp === :none ? prepare_blm(physical, raw_beam; precision) :
-        hwp === :ideal ? prepare_hwp_blm(physical, raw_beam; precision) :
-        prepare_hwp_blm(physical, raw_beam; precision, mueller)
+    prepare(raw) = hwp === :none ? prepare_blm(physical, raw; precision) :
+        hwp === :ideal ? prepare_hwp_blm(physical, raw; precision) :
+        prepare_hwp_blm(physical, raw; precision, mueller)
+    beam = prepare(raw_beam)
     cp = Scanvolver._geometry_params(physical, beam)
     plan = automatic_scan_plan(cp; beta_order, precision)
     geometry = ring_geometry(cp, ring)
@@ -70,7 +71,7 @@ function local_signal_test_case(; lmax, bnmax, kappa, beta_order, ring, hwp, pre
     end
     alm = prepare_alm(cp, raw_sky; precision)
     table = build_wigner_chebyshev_table_cpu(cp, plan)
-    return (; physical, cp, plan, table, geometry, beam, raw_sky, alm, ringd, angles, chunk, phi, theta, eta, hits, has_hwp)
+    return (; physical, cp, plan, table, geometry, beam, raw_beam, prepare, raw_sky, alm, ringd, angles, chunk, phi, theta, eta, hits, has_hwp)
 end
 
 function local_signal_test_operator(case)
@@ -87,7 +88,8 @@ function local_signal_test_operator(case)
     return hcat(real(total[1, 1, :, 1]), real(total[1, 1, :, 2]), imag(total[1, 1, :, 2]))
 end
 
-function local_signal_test_rhs(case; l_tile, to_device=identity, pixels=nothing, gain=nothing)
+function local_signal_test_rhs(case; l_tile, to_device=identity, pixels=nothing, gain=nothing,
+                               gain_diff=nothing, read_options...)
     (; table, geometry, beam, alm, ringd, chunk) = case
     first_ring_pixel = geometry.first_pixel
     pixels === nothing && (pixels = first_ring_pixel:(first_ring_pixel+geometry.pixel_count-1))
@@ -98,6 +100,7 @@ function local_signal_test_rhs(case; l_tile, to_device=identity, pixels=nothing,
     rhs, statistics = to_device(zeros(length(pixels), 3, 1)), to_device(zeros(length(pixels), 5))
     plans = Scanvolver._SkyRingFFTPlanCache()
     gain === nothing || (chunk = merge(chunk, (; gain_mean=gain)))
+    gain_diff === nothing || (chunk = merge(chunk, (; gain_diff)))
     device_chunk = map(to_device, chunk)
     tiles = Scanvolver._local_signal_tiles(basis, device_ringd, l_tile)
     # Leftovers of another ring or sky in the scratch arrays must not matter.
@@ -105,7 +108,7 @@ function local_signal_test_rhs(case; l_tile, to_device=identity, pixels=nothing,
     foreach(array -> fill!(array, NaN), workspace)
     Scanvolver._build_local_signal!(signal, 1, first(pixels), pixels, basis, device_ringd, tiles,
         device_alm, 1, geometry, plans, workspace)
-    Scanvolver._read_local_signal!(rhs, 1, basis, signal, 1, device_chunk, first(pixels))
+    Scanvolver._read_local_signal!(rhs, 1, basis, signal, 1, device_chunk, first(pixels); read_options...)
     Scanvolver._add_scan_statistics!(statistics, device_chunk, first(pixels))
     result = (; rhs=Array(rhs)[:, :, 1], statistics=Array(statistics), basis, tiles)
     to_device === identity || Scanvolver._release_sky_ring_fft_plans!(plans)
@@ -141,7 +144,7 @@ end
         "systematics" => Dict{String,Any}("pointing_error" => Dict{String,Any}(
             "sigma_x_rad" => 0.01, (String(k) => v for (k, v) in settings)...)),
         "detector" => [copy(detector)])
-    single(seed) = only(Scanvolver._on_the_fly_pointing_errors(config(; seed)))
+    single(seed) = Scanvolver._on_the_fly_pointing_errors(config(; seed))
     @test Scanvolver._pointing_error_realizations(config(; seed=3)) === nothing
     # Every seed gives exactly the error of a separate run with that seed.
     @test Scanvolver._pointing_error_realizations(config(; seeds=[5, 0, 5])) == [single(5), single(0), single(5)]
@@ -157,6 +160,14 @@ end
     @test_throws ArgumentError Scanvolver._on_the_fly_pointing_errors(config(; seeds=[1], method="operator"))
     # Without a random component every realization would be the same map.
     @test_throws ArgumentError Scanvolver._pointing_error_realizations(config(; seeds=[1], sigma_x_rad=0.0, dx_rad=0.01))
+    # Detectors draw independent errors from one seed; a detector may have none.
+    cfg = config(; seeds=[5, 6])
+    push!(cfg["detector"], merge(detector, Dict("name" => "b")),
+        merge(detector, Dict("name" => "c", "pointing_error" => Dict("sigma_x_rad" => 0.0))))
+    realizations = Scanvolver._pointing_error_realizations(cfg)
+    @test [only(single(5)), only(single(6))] == first.(realizations)
+    @test allunique([first.(realizations); getindex.(realizations, 2)])
+    @test all(errors -> errors[3] === nothing, realizations)
     for settings in (Dict("seed" => 1), Dict("seeds" => [1]))
         cfg = config(; seeds=[1])
         cfg["detector"][1]["pointing_error"] = settings
@@ -192,9 +203,37 @@ end
     scaled = local_signal_test_rhs(case; l_tile=4, to_device, gain=fill(1.5, length(case.eta)))
     @test scaled.rhs ≈ 1.5 .* whole.rhs rtol=1e-13
     @test scaled.statistics ≈ whole.statistics rtol=1e-13
+    weighted = local_signal_test_rhs(case; l_tile=4, to_device, weight=0.7)
+    @test weighted.rhs ≈ 0.7 .* whole.rhs rtol=1e-13
     # Float32 storage.
     single = local_signal_test_case(; lmax=8, bnmax=2, kappa=4, beta_order=4, ring=7, hwp=:ideal, precision=Float32)
     @test local_signal_test_error(local_signal_test_rhs(single; l_tile=4, to_device).rhs, whole.rhs) < 2e-5
+end
+
+@testset "Local signal of a detector pair: $device" for (device, to_device) in local_signal_test_devices()
+    for hwp in (:none, :ideal, :mueller), detector_pair in (:qpair, :upair), gains in (false, true)
+        case = local_signal_test_case(; lmax=8, bnmax=hwp === :mueller ? 3 : 2, kappa=4, beta_order=4, ring=7, hwp)
+        samples = length(case.eta)
+        plus = gains ? 1 .+ 0.1 .* sin.(1:samples) : ones(samples)
+        minus = gains ? 1 .- 0.2 .* cos.(1:samples) : ones(samples)
+        # Two separate analyzers, each with its own polarization angle and gain.
+        analyzers = detector_pair_beams(case.raw_beam; detector_pair)
+        _, offsets = Scanvolver._detector_pair_spec(detector_pair)
+        expected = sum(zip(analyzers, offsets, (plus, minus))) do (raw, offset, gain)
+            rhs = local_signal_test_rhs(merge(case, (; beam=case.prepare(raw))); l_tile=4, to_device, gain).rhs
+            spin2 = complex.(rhs[:, 2], rhs[:, 3]) .* cis((case.has_hwp ? -2 : 2) * offset)
+            0.7 .* hcat(rhs[:, 1], real(spin2), imag(spin2))
+        end
+        intensity, polarization = sum(analyzers), analyzers[1] - analyzers[2]
+        pair = merge(case, (; beam=(case.prepare(intensity), case.prepare(polarization))))
+        pair_phase = detector_pair === :qpair ? 1 : case.has_hwp ? -im : im
+        actual = local_signal_test_rhs(pair; l_tile=4, to_device, weight=0.7, pair_phase,
+            (gains ? (; gain=(plus .+ minus) ./ 2, gain_diff=(plus .- minus) ./ 2) : (;))...)
+        @test local_signal_test_error(actual.rhs, expected) < 1e-13
+        # An ideal HWP keeps the two channels in different modulations.
+        hwp === :ideal && @test size(actual.basis.coefficients, 3) ==
+            size(local_signal_test_rhs(case; l_tile=4, to_device).basis.coefficients, 3)
+    end
 end
 
 @testset "Local signal against a direct Wigner sum" begin
@@ -222,7 +261,10 @@ end
     end
     cp = ConvolutionParams(nside_output=4, lmax=lmax, lstop=lmax, bnmax=3, κ=3)
     beam = prepare_blm(cp, raw)
-    @test Scanvolver._local_signal_groups(beam) == [(component=1, n=0), (component=1, n=2)]
+    @test Scanvolver._local_signal_groups(beam) ==
+        [(channel=1, component=1, n=0), (channel=1, component=1, n=2)]
+    @test Scanvolver._local_signal_groups((beam, beam)) ==
+        [(; channel, component=1, n) for channel in 1:2 for n in (0, 2)]
     table = build_wigner_chebyshev_table_cpu(cp, automatic_scan_plan(cp; beta_order=3, precision=Float64))
     basis = Scanvolver._local_signal_basis(table, beam; to_device=identity)
     @test size(basis.coefficients, 3) == Scanvolver._local_signal_batch_count([0, 2], 3) == 4 + 7

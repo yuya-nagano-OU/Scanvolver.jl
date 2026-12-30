@@ -113,9 +113,13 @@ seeds = [1, 2, 3]
 Each map equals the map of a separate run with `seed = seeds[i]`, up to rounding
 error and the tolerance `pointing_wigner_atol`: all maps of a run share one beta
 interval and one `kappa` and `beta_order`, which cover every seed. The offsets
-`dx_rad` and `dy_rad` are common to all maps, and at least one of `sigma_x_rad`
-and `sigma_y_rad` must be positive. Hits and polarization statistics do not
+`dx_rad` and `dy_rad` are common to all maps. At least one detector needs a
+positive `sigma_x_rad` or `sigma_y_rad`. Hits and polarization statistics do not
 depend on the error and are stored once.
+
+With several detectors, map `i` combines all of them, and every detector draws
+its own error from `seeds[i]`, as in a run with `seed`. Both analyzers of a
+[detector pair](detector_pairs.md) share the error of their trajectory.
 
 The seeds are recorded in the summary (`pointing_error.seeds`) and as the
 attribute `pointing_error_seeds` of `maps.h5`; the attribute `map_sky_index`

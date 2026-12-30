@@ -785,9 +785,10 @@ julia --project=notebook validation/systematics/test_local_signal.jl "$run"
 
 The test compares `convolution.method = "local_signal"` with the operator
 method and with the direct Wigner sum of the gain test. It covers every HWP
-response, gain and polarization angle errors, one seed per sky, several seeds
-on one sky, split rings, interrupted and resumed runs, Float32, and the
-settings that must be rejected. With two GPUs it also checks a parallel run.
+response, gain and polarization angle errors, Q and U pairs, several detectors
+with one or more beams, one seed per sky, several seeds on one sky, split rings,
+interrupted and resumed runs, Float32, and the settings that must be rejected.
+With two GPUs it also checks a parallel run.
 
 | Case | Maximum difference from the operator method | From the direct sum |
 | --- | ---: | ---: |
@@ -800,8 +801,15 @@ settings that must be rejected. With two GPUs it also checks a parallel run.
 | Gain delta, Fourier HWP | 5.4e-17 | 1.6e-16 |
 | Polarization angle error, ideal HWP | 6.4e-16 | 7.7e-15 |
 | Polarization angle delta, no HWP | 5.0e-17 | 4.6e-17 |
+| Q or U pair, no HWP | 3.9e-16 | 7.8e-15 |
+| Q pair, different gains, ideal HWP | 5.6e-16 | 7.8e-15 |
+| U pair, different gains, Fourier HWP | 4.4e-16 | 7.8e-15 |
+| Two detectors, no HWP | 1.6e-15 | 1.1e-14 |
+| Three detectors with their own errors, ideal HWP | 7.8e-16 | 8.5e-15 |
+| Two U pairs, Fourier HWP | 4.4e-16 | 9.9e-15 |
+| Two Q pairs with two polarization angles, ideal HWP | 4.4e-16 | 1.0e-14 |
 
-Full-size check: nside 512, lmax 1200, one detector, one year at 5 Hz, circular
+Full-size checks: nside 512, lmax 1200, one detector, one year at 5 Hz, circular
 beam, ideal HWP, Float64, on one RTX A6000.
 
 | Comparison | Pixels | Maximum I/Q/U difference | RMS difference |
@@ -818,3 +826,18 @@ by `pointing_wigner_atol = 1e-10`. Maps of two seeds differ by an RMS of
 | One sky, one error | 293 s |
 | One sky, three seeds | 285 s |
 | Eight skies with eight seeds, scaled from every eighth pixel block | 874 s |
+
+The same check for detector pairs and several detectors used every eighth pixel
+block, with 10-arcsec jitter and one sky. Two operator blocks of 2,048 pixels
+inside them were compared, and the hits were equal. The full-sky times are scaled
+from the measured blocks.
+
+| Detectors | Maximum difference | RMS difference | Full sky |
+| --- | ---: | ---: | ---: |
+| One Q pair | 2.6e-13 | 4.0e-14 | 270 s |
+| Two U pairs, different gains | 3.5e-13 | 4.9e-14 | 282 s |
+| Four detectors, one beam | 4.6e-13 | 5.6e-14 | 298 s |
+| Two detectors, two polarization angles | 3.4e-13 | 5.6e-14 | 450 s |
+
+Another detector with the same beam adds only its reading. Another beam or
+polarization angle repeats the combination of sky and beam.

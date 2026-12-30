@@ -120,10 +120,10 @@ combination with a HWP.
 
 `method` selects the order of the calculation. The maps agree to rounding error.
 
-| `method` | Calculation | Supports |
-|:---|:---|:---|
-| `"operator"` | Combines the scan with the beam, then applies the result to every sky | Everything on this page |
-| `"local_signal"` | Combines every sky with the beam around each pixel centre, then reads the samples | One detector, without `detector_pair` |
+| `method` | Calculation |
+|:---|:---|
+| `"operator"` | Combines the scan with the beam, then applies the result to every sky |
+| `"local_signal"` | Combines every sky with the beam around each pixel centre, then reads the samples |
 
 With `"operator"`, one more sky costs little, but another pointing error repeats
 the whole calculation. With `"local_signal"`, the scan is only needed to read the
@@ -135,8 +135,10 @@ samples, so another pointing error costs little. It is required for
 method = "local_signal"
 ```
 
-Gain errors, polarization angle errors and every HWP response work with both
-methods.
+Both methods support several detectors, [detector pairs](detector_pairs.md), gain
+errors, polarization angle errors and every HWP response. With `"local_signal"`,
+detectors with the same `beam_index` and polarization angle error share the
+combination of sky and beam, and each of them reads its own samples.
 
 ## Planning, checkpoints and several GPUs
 

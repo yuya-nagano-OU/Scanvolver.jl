@@ -104,11 +104,13 @@ function plan_case(cfg,input_dir;device::Int=0,devices=nothing,device_budget_byt
         if layout_checkpoint===nothing
             chosen=choose_execution_parameters(cp,mp,nsky;budget_bytes=budget,
                 nsamples=[obs.n_samples for obs in problem.observations],
-                group_count=length(problem.groups)*(detector_pair_mode(cfg)===:none ? 1 : 2)*max(1,gain_channels),mode_limit,
+                group_count=problem.method===:local_signal ? length(problem.groups) :
+                    length(problem.groups)*(detector_pair_mode(cfg)===:none ? 1 : 2)*max(1,gain_channels),mode_limit,
                 precision=T,hwp=use_hwp,moment_buffers,group_moment_buffers,gain_channels,
                 l_tile,max_l_tile,sky_batch_size,max_sky_batch_size,chunk_capacity,max_chunk_capacity,
                 band_rings,max_band_rings,coverage_block,workspace_limit,max_workspace_limit,max_pixels,selection,plan_cache_budget,
-                local_orders,maps_per_sky,geometry_passes=problem.maps===nothing ? 1 : length(unique(m.error for m in problem.maps)))
+                local_orders,maps_per_sky,geometry_passes=problem.maps===nothing ? 1 :
+                    maximum(d->length(detector_errors(problem.maps,d)),eachindex(problem.dets)))
             work=chosen.work;batch=chosen.sky_batch_size;tile=chosen.l_tile;chunk=chosen.chunk_capacity
             bands=chosen.band_rings;coverage=chosen.coverage_block;workspace=chosen.workspace_limit;estimate=chosen.estimate
             policy=chosen.policy

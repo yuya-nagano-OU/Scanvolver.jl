@@ -11,8 +11,15 @@ h5open(joinpath(three,"sky_alm.h5"),"w") do f
 end
 cp(joinpath(inputs,"beam_alm.h5"),joinpath(three,"beam_alm.h5"))
 
-function local_config(hwp;error=jitter,seeds...)
-    cfg=config(hwp,"none")
+# The same inputs with a second, different beam.
+two_beams=joinpath(root,"two_beams");mkpath(two_beams)
+cp(joinpath(inputs,"sky_alm.h5"),joinpath(two_beams,"sky_alm.h5"))
+h5open(joinpath(two_beams,"beam_alm.h5"),"w") do f
+    f["blm_teb"]=cat(permutedims(raw_beam),permutedims(harmonics(1.7));dims=3)
+end
+
+function local_config(hwp;error=jitter,pair="none",seeds...)
+    cfg=config(hwp,pair)
     cfg["convolution"]["method"]="local_signal"
     cfg["systematics"]["pointing_error"]=merge(error,Dict{String,Any}(String(k)=>v for (k,v) in seeds))
     cfg
@@ -34,7 +41,9 @@ function reference_map(cfg,sky)
     direct_reference(cfg)[:,:,1]
 end
 function same_scan(a,b)
-    @test a.hits==b.hits && a.weight_sum==b.weight_sum
+    @test a.hits==b.hits
+    # Weights that are not powers of two round differently in another order.
+    @test a.weight_sum≈b.weight_sum rtol=4eps()
     for field in (:h2,:h4,:inverse_condition,:detector_psi2_sum,:detector_psi4_sum)
         @test getfield(a,field)≈getfield(b,field) atol=1e-10
     end
@@ -69,6 +78,82 @@ end
         _,expected=run_case(with_method(cfg,"operator"),name*"_operator")
         same_run(actual,expected)
         check_map(actual.map,reshape(reference_map(cfg,skies[1]),48,3,1))
+    end
+end
+
+"Add a detector with another trajectory, weight and name; `settings` override it."
+function add_detector!(cfg,name;settings...)
+    detector=deepcopy(first(cfg["detector"]))
+    merge!(detector,Dict("name"=>name,"orientation_deg"=>71.,"focal_theta_deg"=>3.,"weight"=>.6,"start_time_s"=>1700.),
+           Dict{String,Any}(String(k)=>v for (k,v) in settings))
+    push!(cfg["detector"],detector)
+    cfg
+end
+
+@testset "Detector pairs and several detectors" begin
+    gain=Dict{String,Any}("offset"=>.001,"amplitude"=>.005,"frequency_hz"=>.00017,
+        "plus"=>Dict("offset"=>.012),"minus"=>Dict("offset"=>-.011,"phase_rad"=>2.1))
+    own_error=Dict{String,Any}("dx_rad"=>-.003,"sigma_x_rad"=>0.,"sigma_y_rad"=>0.)
+    for (name,hwp,pair,beams,change!) in (
+        ("qpair","none","qpair",1,cfg->nothing),
+        ("upair","none","upair",1,cfg->nothing),
+        ("qpair_ideal_gain","ideal","qpair",1,cfg->cfg["systematics"]["gain_error"]=gain),
+        ("upair_fourier_gain","fourier","upair",1,cfg->cfg["systematics"]["gain_error"]=gain),
+        ("upair_ideal_gain_delta","ideal","upair",1,
+            cfg->(cfg["systematics"]["gain_error"]=gain;cfg["convolution"]["gain_output"]="delta")),
+        ("two_detectors","none","none",1,cfg->add_detector!(cfg,"b")),
+        ("three_detectors","ideal","none",1,cfg->(add_detector!(cfg,"b";pointing_error=own_error);
+            add_detector!(cfg,"c";orientation_deg=40.,gain_error=Dict("offset"=>.02)))),
+        ("two_angles","fourier","none",2,
+            cfg->add_detector!(cfg,"b";polarization_angle_error=Dict("angle_rad"=>.05))),
+        ("two_pairs","fourier","upair",1,cfg->(add_detector!(cfg,"b";gain_error=gain))),
+        ("two_pairs_two_angles","ideal","qpair",2,
+            cfg->add_detector!(cfg,"b";polarization_angle_error=Dict("angle_rad"=>-.04),gain_error=gain)))
+        println("CASE ",name);flush(stdout)
+        cfg=local_config(hwp;pair,seed=42);change!(cfg);detectors=length(cfg["detector"])
+        summary,actual=run_case(cfg,name)
+        @test summary["complete"] && summary["convolution_method"]=="local_signal"
+        @test vec(sum(actual.hits;dims=1))==fill(1728,detectors)
+        # Detectors with one beam share its expansion.
+        @test summary["counts"]["local_signal_builds"]==7beams
+        _,expected=run_case(with_method(cfg,"operator"),name*"_operator")
+        same_run(actual,expected)
+        check_map(actual.map,reshape(reference_map(cfg,skies[1]),48,3,1))
+    end
+    # Different beam files, in the given detector order and without grouping.
+    cfg=local_config("ideal";seed=42);add_detector!(cfg,"b";beam_index=2);add_detector!(cfg,"c";orientation_deg=40.)
+    _,expected=run_case(with_method(cfg,"operator"),"beams_operator";input=two_beams)
+    for (name,builds,options) in (("beams",14,(;)),("beams_order",14,(;detector_order=[2,3,1])),
+                                  ("beams_ungrouped",21,(;group_beams=false)))
+        summary,actual=run_case(cfg,name;input=two_beams,options...)
+        @test summary["counts"]["local_signal_builds"]==builds
+        same_run(actual,expected)
+    end
+end
+
+@testset "Seeds with detector pairs and several detectors" begin
+    for (name,pair,hwp) in (("detectors","none","ideal"),("pairs","qpair","none"))
+        cfg=local_config(hwp;pair,seeds=[7,8,9]);add_detector!(cfg,"b")
+        _,paired=run_case(cfg,"seeds_"*name;input=three,sky_batch_size=2)
+        _,broadcast=run_case(cfg,"seeds_one_sky_"*name)
+        for (i,seed) in enumerate((7,8,9))
+            single=with_method(cfg,"operator";seed)
+            check_map(paired.map[:,:,i],reference_map(single,skies[i]))
+            check_map(broadcast.map[:,:,i],reference_map(single,skies[1]))
+        end
+        target=joinpath(root,"seeds_resumed_"*name)
+        @test !convolve_pointing_to_hdf5(cfg,inputs,target;controls...,band_limit=1)["complete"]
+        @test convolve_pointing_to_hdf5(cfg,inputs,target;controls...,resume=true)["complete"]
+        same_run(read_pointing_hdf5(joinpath(target,"maps.h5")),broadcast)
+        if length(CUDA.devices())>=2
+            plan=plan_pointing_convolution(cfg,inputs;device_budget_bytes=1<<30,devices=[0,1],band_rings=2)
+            target=joinpath(root,"seeds_parallel_"*name)
+            @test convolve_pointing_to_hdf5(cfg,inputs,target;plan.options...)["complete"]
+            same_run(read_pointing_hdf5(joinpath(target,"maps.h5")),broadcast)
+        end
+        single_precision=deepcopy(cfg);single_precision["convolution"]["precision"]="Float32"
+        _,actual=run_case(single_precision,"seeds_float32_"*name)
+        check_map(actual.map,broadcast.map;atol=1e-5)
     end
 end
 
@@ -171,8 +256,8 @@ end
 @testset "Unsupported settings" begin
     rejected(change!;input=inputs)=(cfg=local_config("none";seeds=[1,2]);change!(cfg);
         @test_throws ArgumentError plan_pointing_convolution(cfg,input;device_budget_bytes=1<<30))
-    rejected(cfg->push!(cfg["detector"],merge(only(cfg["detector"]),Dict("name"=>"second"))))
-    rejected(cfg->cfg["convolution"]["detector_pair"]="qpair")
+    # Two detectors with one name would draw the same random error.
+    rejected(cfg->push!(cfg["detector"],deepcopy(only(cfg["detector"]))))
     rejected(cfg->cfg["convolution"]["method"]="other")
     rejected(cfg->cfg["convolution"]["method"]="operator")
     rejected(cfg->cfg["systematics"]["pointing_error"]["seed"]=1)

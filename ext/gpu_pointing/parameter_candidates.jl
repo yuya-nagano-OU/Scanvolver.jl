@@ -95,7 +95,7 @@ function choose_execution_parameters(cp,mp,nsky;budget_bytes,nsamples,group_coun
             # The local-signal method generates the pointings once per error,
             # and expands every sky around each ring instead of building operators.
             geometry=shape.blocks*scan_chunks*geometry_passes
-            operators=local_orders===nothing ? shape.blocks*group_count*mode_limit*ltiles : shape.ring_visits*nsky*ltiles
+            operators=local_orders===nothing ? shape.blocks*group_count*mode_limit*ltiles : shape.ring_visits*group_count*nsky*ltiles
             sky=shape.ring_visits*sky_batches*ltiles
             proxy=geometry+operators+sky
             score=(proxy,shape.blocks,sky,geometry,-tile,-batch,-chunk,-band)

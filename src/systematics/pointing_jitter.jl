@@ -180,12 +180,12 @@ function _on_the_fly_pointing_errors(cfg;seed=nothing)
     return errors
 end
 
-"One pointing error per seed of `pointing_error.seeds` for a single detector, or nothing."
+"The pointing errors of all detectors for every seed of `pointing_error.seeds`, or nothing."
 function _pointing_error_realizations(cfg)
     seeds=_pointing_error_seeds(cfg)
     seeds===nothing && return nothing
-    errors=[only(_on_the_fly_pointing_errors(cfg;seed)) for seed in seeds]
-    all(_pointing_is_stochastic,errors) ||
+    errors=[_on_the_fly_pointing_errors(cfg;seed) for seed in seeds]
+    any(_pointing_is_stochastic,first(errors)) ||
         throw(ArgumentError("pointing_error.seeds requires a nonzero sigma_x_rad or sigma_y_rad"))
     return errors
 end

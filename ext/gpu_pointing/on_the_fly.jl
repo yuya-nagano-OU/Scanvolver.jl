@@ -304,7 +304,8 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
     execution_plan===nothing || fingerprint==execution_plan["run_fingerprint"] ||
         throw(ArgumentError("execution plan input, config, source or execution parameters changed; plan again before a new run"))
     setup_started=wall_started
-    grid=writer=device_table=rd=plan_cache=basis=nothing;completed=false
+    grid=writer=device_table=rd=plan_cache=nothing;completed=false
+    basis_slot=LocalBasisSlot()
     try
     writer=open_checkpoint(target,12h["nside"]^2,ndet,nmaps,work.blocks,fingerprint,provenance;resume,verify_hits=true)
     file,ds,run_state=writer.file,writer.ds,writer.state
@@ -401,7 +402,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                         cv.signature==scan_signature(plan,grid,1) || throw(ArgumentError("cached coverage does not match this observation"))
                     else
                         measurement=pointing_reservation===nothing ? nothing : fingerprint
-                        errors=maps===nothing ? [pointing_errors[d]] : unique(m.error for m in maps)
+                        errors=maps===nothing ? [pointing_errors[d]] : detector_errors(maps,d)
                         elapsed=@elapsed cv=build_coverage(plan,grid,coverage_block;pixel_blocks=work.blocks,
                             pointing_error=first(errors),other_errors=errors[2:end],beta_limit=reserved_mp.beta_max,
                             measurement_fingerprint=measurement)
@@ -441,11 +442,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
         end
         setup_table_started=time()
         table=build_wigner_chebyshev_table_cpu(cp,mp)
-        if method===:local_signal
-            basis=SV._local_signal_basis(table,get_beam!(beam_cache,only(beam_keys)))
-        else
-            device_table=upload_wigner_table_gpu(table)
-        end
+        method===:operator && (device_table=upload_wigner_table_gpu(table))
         rd=ringd_context(cp;precision=T)
         context=(device=device,table=device_table,ringd=rd)
         timing["setup"]+=time()-setup_table_started
@@ -457,12 +454,11 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
             first_pixel,last_pixel=block.first_pixel,block.last_pixel
             pixels=first_pixel:last_pixel;pcount=length(pixels)
             if method===:local_signal
-                result=with_device_plan(plan_cache,1) do plan
-                    local_signal_block!((;cp,mp,T,basis,ringd_context=rd,grid,plan,
-                        coverage=haskey(cached,1) ? cached[1] : load_coverage(coverage_paths[1]),
-                        maps,bank,sky_cache,batch_size,l_tile,writer,weight=only(weights),gain_error=only(gain_errors),
-                        gain_delta,rcond=Float64(c["rcond"]),selection,chunk_capacity,timing,counts,footprint),band_number,block)
-                end
+                result=local_signal_block!((;cp,mp,T,table,basis_slot,beam_cache,beam_keys,groups,pair_mode,
+                    pair_phase=pair_mode===:none ? nothing : pair_phase,ringd_context=rd,grid,plan_cache,
+                    coverage=d->haskey(cached,d) ? cached[d] : load_coverage(coverage_paths[d]),
+                    maps,bank,sky_cache,batch_size,l_tile,writer,weights,gain_errors,gain_delta,rcond=Float64(c["rcond"]),
+                    selection,chunk_capacity,timing,counts,footprint),band_number,block)
                 counts["selected_hits"]+=result.hits;valid_pixels+=result.valid
             else
             terms_per_l=3*(2Int(context.table.Mmax)+1);all_terms=terms_per_l*(cp.lstop-cp.lstart+1)
@@ -782,7 +778,7 @@ function _convolve_case(cfg,input_dir,output_dir;band_rings::Int=4,coverage_bloc
                     rd===nothing || free_ringd_context!(rd)
                 end
             finally
-                basis===nothing || foreach(CUDA.unsafe_free!,SV._local_signal_arrays(basis))
+                free_basis!(basis_slot)
                 if device_table!==nothing
                     CUDA.unsafe_free!(device_table.coefficients);CUDA.unsafe_free!(device_table.pair_lookup)
                 end

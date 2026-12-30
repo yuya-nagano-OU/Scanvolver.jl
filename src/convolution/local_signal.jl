@@ -18,7 +18,8 @@
 #
 # The signal of every component is real, hence G_j(r,-q,-n) = conj(G_j(r,q,n)).
 # Only n > 0, and n = 0 with q >= 0, are stored, with weight 2 (1 for q = n = 0).
-# One (j,n) is a group; one (j,n,q) is a batch.
+# One (j,n) is a group; one (j,n,q) is a batch. A matched detector pair keeps the
+# groups of its intensity and of its polarization apart, as two channels.
 
 const _LOCAL_SIGNAL_THREADS = 256
 const _CONVOLUTION_METHODS = ("operator", "local_signal")
@@ -92,15 +93,23 @@ end
 _local_signal_components(beam::PreparedBlm) = [(:constant, beam)]
 _local_signal_components(beam::PreparedHWPBlm) = collect(zip(beam.modes, beam.components))
 
-"The (component, n) with n >= 0 that have a nonzero beam coefficient."
+# A matched detector pair has two channels, the sum of its analyzer beams
+# (intensity) and their difference (polarization). They are read separately.
+_local_signal_channels(beam::Union{PreparedBlm,PreparedHWPBlm}) = (beam,)
+_local_signal_channels(pair::Tuple) = pair
+
+"The (channel, component, n) with n >= 0 that have a nonzero beam coefficient."
 function _local_signal_groups(beam)
-    beam.numofbeam == 1 || throw(ArgumentError("a local signal needs exactly one beam"))
-    groups = NamedTuple{(:component, :n),Tuple{Int,Int}}[]
-    for (index, (_, blm)) in enumerate(_local_signal_components(beam)),
-        n in 0:min(blm.bnmax, blm.lstop)
-        any(max(blm.lstart, n):blm.lstop) do l
-            any(block -> !iszero(block[n+min(blm.bnmax, l)+1, 1]), blm_slice(blm, l))
-        end && push!(groups, (component=index, n=n))
+    groups = NamedTuple{(:channel, :component, :n),Tuple{Int,Int,Int}}[]
+    for (channel, channel_beam) in enumerate(_local_signal_channels(beam))
+        channel_beam.numofbeam == 1 ||
+            throw(ArgumentError("a local signal needs exactly one beam per channel"))
+        for (index, (_, blm)) in enumerate(_local_signal_components(channel_beam)),
+            n in 0:min(blm.bnmax, blm.lstop)
+            any(max(blm.lstart, n):blm.lstop) do l
+                any(block -> !iszero(block[n+min(blm.bnmax, l)+1, 1]), blm_slice(blm, l))
+            end && push!(groups, (channel=channel, component=index, n=n))
+        end
     end
     return groups
 end
@@ -109,8 +118,8 @@ _local_signal_batch_count(orders, kappa) =
     sum(n -> n == 0 ? kappa + 1 : 2kappa + 1, orders; init=0)
 
 """
-Wigner-Chebyshev coefficients and beam of the stored (component, n, q). They
-depend on neither the sky nor the scan.
+Wigner-Chebyshev coefficients and beam of the stored (channel, component, n, q).
+They depend on neither the sky nor the scan.
 """
 struct _LocalSignalBasis{T,A<:AbstractArray{T,3},B<:AbstractArray{Complex{T},3},
                          V<:AbstractVector{Int32},W<:AbstractVector{T}}
@@ -123,6 +132,7 @@ struct _LocalSignalBasis{T,A<:AbstractArray{T,3},B<:AbstractArray{Complex{T},3},
     batch_group::V
     batch_M::V
     batch_weight::W
+    group_channel::V      # 1, or 2 for the polarization of a detector pair
     group_mode::V         # index into _HWP_MODES
     group_n::V
     group_first_q::V
@@ -131,16 +141,20 @@ end
 
 _local_signal_arrays(basis::_LocalSignalBasis) = (
     basis.coefficients, basis.beam, basis.batch_group, basis.batch_M, basis.batch_weight,
-    basis.group_mode, basis.group_n, basis.group_first_q, basis.group_first,
+    basis.group_channel, basis.group_mode, basis.group_n, basis.group_first_q, basis.group_first,
 )
 
-"`to_device` moves an array to the device, for example `CuArray`."
+"""
+`beam` is a prepared beam, or the tuple `(intensity, polarization)` of a detector
+pair. `to_device` moves an array to the device, for example `CuArray`.
+"""
 function _local_signal_basis(table::WignerChebyshevTable{T}, beam; to_device=CuArray) where {T}
-    (table.lstart, table.lstop) == (beam.lstart, beam.lstop) || throw(ArgumentError(
+    channels = _local_signal_channels(beam)
+    all(b -> (table.lstart, table.lstop) == (b.lstart, b.lstop), channels) || throw(ArgumentError(
         "the beam and the Wigner table cover different multipoles",
     ))
     kappa, lstart, lstop = table.kappa, table.lstart, table.lstop
-    components = _local_signal_components(beam)
+    components = map(_local_signal_components, channels)
     groups = _local_signal_groups(beam)
     all(group -> group.n <= table.nmax, groups) ||
         throw(ArgumentError("the beam has more azimuthal modes than the Wigner table"))
@@ -151,14 +165,16 @@ function _local_signal_basis(table::WignerChebyshevTable{T}, beam; to_device=CuA
     coefficients = zeros(T, size(table.coefficients, 1), l_count, batch_count)
     weighted_beam = zeros(Complex{T}, 3, l_count, length(groups))
     batch_group, batch_M, batch_weight = Int32[], Int32[], T[]
-    group_mode, group_n, group_first_q, group_first = Int32[], Int32[], Int32[], Int32[1]
-    for (g, (; component, n)) in enumerate(groups)
-        mode, blm = components[component]
+    group_channel, group_mode, group_n, group_first_q = Int32[], Int32[], Int32[], Int32[]
+    group_first = Int32[1]
+    for (g, (; channel, component, n)) in enumerate(groups)
+        mode, blm = components[channel][component]
         for l in max(lstart, n):lstop, (spin, block) in enumerate(blm_slice(blm, l))
             weighted_beam[spin, l-lstart+1, g] =
                 (spin == 1 ? one(T) : T(0.5)) * block[n+min(blm.bnmax, l)+1, 1]
         end
         first_q = n == 0 ? 0 : -kappa
+        push!(group_channel, channel)
         push!(group_mode, findfirst(==(mode), _HWP_MODES))
         push!(group_n, n)
         push!(group_first_q, first_q)
@@ -174,7 +190,7 @@ function _local_signal_basis(table::WignerChebyshevTable{T}, beam; to_device=CuA
         push!(group_first, length(batch_M) + 1)
     end
     arrays = (coefficients, weighted_beam, batch_group, batch_M, batch_weight,
-              group_mode, group_n, group_first_q, group_first)
+              group_channel, group_mode, group_n, group_first_q, group_first)
     return _LocalSignalBasis(lstart, lstop, Int(maximum(abs, table.pair_M; init=Int32(0))),
                              table.beta_max, map(to_device, arrays)...)
 end
@@ -353,14 +369,15 @@ end
     return sin(4eta)
 end
 
+# The signal of one sample in each channel; the second is zero for a single beam.
 @inline function _local_sample_signal(
     signal, pixel, slot, alpha, beta, gamma, eta, beta_max,
-    batch_weight, group_mode, group_n, group_first_q, group_first,
+    batch_weight, group_channel, group_mode, group_n, group_first_q, group_first,
 )
     T = eltype(batch_weight)
     x = T(clamp(2beta / beta_max - 1, -1.0, 1.0))
     step = Complex{T}(cos(alpha), sin(alpha))
-    sample = zero(T)
+    first_channel = second_channel = zero(T)
     @inbounds for group in 1:length(group_mode)
         angle = group_first_q[group] * alpha + group_n[group] * (alpha + gamma)
         phase = Complex{T}(cos(angle), sin(angle))
@@ -375,35 +392,57 @@ end
             total += batch_weight[batch] * (real(value) * real(phase) - imag(value) * imag(phase))
             phase *= step
         end
-        sample += total * T(_local_modulation(group_mode[group], eta))
+        total *= T(_local_modulation(group_mode[group], eta))
+        if group_channel[group] == 1
+            first_channel += total
+        else
+            second_channel += total
+        end
     end
-    return sample
+    return Float64(first_channel), Float64(second_channel)
+end
+
+# Spin-0 and spin-2 factors of the right-hand side, before exp(2i(psi + 2eta)).
+@inline _local_response(::Nothing, sum, _, gain_mean, _) = (gain_mean * sum, gain_mean * sum)
+
+# The analyzers of a pair see (I + P)/2 and (I - P)/2 with the gains mean +/- diff.
+# Their polarization angles differ by 90 degrees, so spin 2 takes the difference.
+@inline function _local_response(pair_phase, intensity, polarization, gain_mean, gain_diff)
+    return (gain_mean * intensity + gain_diff * polarization,
+            pair_phase * (gain_mean * polarization + gain_diff * intensity))
 end
 
 @inline function _local_signal_read!(
-    index, rhs, map_slot, signal, slot, first_pixel, pixel, alpha, beta, gamma, psi, eta, gain,
-    beta_max, basis_arrays...,
+    index, rhs, map_slot, signal, slot, first_pixel, pixel, alpha, beta, gamma, psi, eta,
+    gain_mean, gain_diff, weight, pair_phase, beta_max, basis_arrays...,
 )
     @inbounds position = Int(pixel[index]) - first_pixel + 1
     1 <= position <= size(rhs, 1) || return nothing
     @inbounds hwp_angle = eta === nothing ? 0.0 : eta[index]
-    @inbounds sample = Float64(_local_sample_signal(signal, position, slot,
-        alpha[index], beta[index], gamma[index], hwp_angle, beta_max, basis_arrays...))
-    @inbounds gain === nothing || (sample *= gain[index])
+    @inbounds first_channel, second_channel = _local_sample_signal(signal, position, slot,
+        alpha[index], beta[index], gamma[index], hwp_angle, beta_max, basis_arrays...)
+    @inbounds spin0, spin2 = _local_response(pair_phase, first_channel, second_channel,
+        gain_mean === nothing ? 1.0 : gain_mean[index],
+        gain_diff === nothing ? 0.0 : gain_diff[index])
     @inbounds angle = 2psi[index] + 4hwp_angle
+    spin2 *= weight * complex(cos(angle), sin(angle))
     offset = size(rhs, 1) * (3(map_slot - 1))
-    _local_add!(rhs, offset + position, sample)
-    _local_add!(rhs, offset + size(rhs, 1) + position, sample * cos(angle))
-    _local_add!(rhs, offset + 2size(rhs, 1) + position, sample * sin(angle))
+    _local_add!(rhs, offset + position, weight * spin0)
+    _local_add!(rhs, offset + size(rhs, 1) + position, real(spin2))
+    _local_add!(rhs, offset + 2size(rhs, 1) + position, imag(spin2))
     return nothing
 end
 
 """
-Add the samples of one geometry chunk to `rhs[pixel, (S, Re S2, Im S2), map_slot]`,
-where `S2 = S exp(2i(psi + 2eta))`. Samples outside the pixels of `rhs` are skipped.
+Add the samples of one geometry chunk to `rhs[pixel, (S0, Re S2, Im S2), map_slot]`.
+For one detector, `S0 = weight * S` and `S2 = weight * S * exp(2i(psi + 2eta))`.
+
+`pair_phase` selects a detector pair, whose basis has two channels: 1 for a Q pair,
+`im` for a U pair without HWP and `-im` for a U pair with HWP. `S0` and `S2` then sum
+over both analyzers. Samples outside the pixels of `rhs` are skipped.
 """
 function _read_local_signal!(rhs, map_slot::Int, basis::_LocalSignalBasis, signal, slot::Int,
-                             chunk, first_pixel::Int)
+                             chunk, first_pixel::Int; weight::Real=1, pair_phase=nothing)
     size(rhs, 1) == size(signal, 3) && size(rhs, 2) == 3 && 1 <= map_slot <= size(rhs, 3) &&
         1 <= slot <= size(signal, 4) ||
         throw(DimensionMismatch("the right-hand side does not match the local signal"))
@@ -411,8 +450,10 @@ function _read_local_signal!(rhs, map_slot::Int, basis::_LocalSignalBasis, signa
     _local_launch!(rhs, _local_signal_read!, length(chunk.pixel),
         rhs, map_slot, signal, slot, first_pixel,
         chunk.pixel, chunk.alpha, chunk.beta, chunk.gamma, chunk.psi,
-        get(chunk, :eta, nothing), get(chunk, :gain_mean, nothing), Float64(basis.beta_max),
-        basis.batch_weight, basis.group_mode, basis.group_n, basis.group_first_q, basis.group_first)
+        get(chunk, :eta, nothing), get(chunk, :gain_mean, nothing), get(chunk, :gain_diff, nothing),
+        Float64(weight), pair_phase === nothing ? nothing : ComplexF64(pair_phase), Float64(basis.beta_max),
+        basis.batch_weight, basis.group_channel, basis.group_mode, basis.group_n,
+        basis.group_first_q, basis.group_first)
     return nothing
 end
 
