@@ -841,3 +841,19 @@ from the measured blocks.
 
 Another detector with the same beam adds only its reading. Another beam or
 polarization angle repeats the combination of sky and beam.
+
+Asymmetric beams were run over the full sky with the same scan, 10-arcsec jitter
+and one sky. Eight operator blocks from the north to the south pole, 11,808 pixels
+in total, were compared, and the hits and valid pixels were equal. The weakly
+asymmetric beam adds small `n = 0, 1, 2` terms in T, E and B to the circular beam.
+The elliptical beam is a Gaussian with axis ratio 1.1 and the geometric mean width
+of the circular beam, kept up to `n = 4`.
+
+| Beam | Detectors | `bnmax` | Maximum difference | RMS difference | Full sky | Estimated memory |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Weakly asymmetric | One detector | 2 | 5.3e-13 | 6.7e-14 | 488 s | 5.98 GiB |
+| Elliptical | One Q pair | 4 | 3.4e-13 | 4.0e-14 | 523 s | 6.48 GiB |
+
+These times are measured, not scaled. On every eighth pixel block, the maps of the
+Q pair with the elliptical beam differ from those with the circular beam by an RMS
+of 0.45 in I and 0.02 in Q and U.
