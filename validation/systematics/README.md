@@ -800,3 +800,21 @@ settings that must be rejected. With two GPUs it also checks a parallel run.
 | Gain delta, Fourier HWP | 5.4e-17 | 1.6e-16 |
 | Polarization angle error, ideal HWP | 6.4e-16 | 7.7e-15 |
 | Polarization angle delta, no HWP | 5.0e-17 | 4.6e-17 |
+
+Full-size check: nside 512, lmax 1200, one detector, one year at 5 Hz, circular
+beam, ideal HWP, Float64, on one RTX A6000.
+
+| Comparison | Pixels | Maximum I/Q/U difference | RMS difference |
+| --- | ---: | ---: | ---: |
+| Fixed offset, complete operator run | 3,145,728 | 8.0e-12 | 7.7e-14 |
+| 10-arcsec jitter, one of three seeds, operator run with that seed | 7,712 | 1.3e-10 | 1.4e-11 |
+
+The second row uses different beta intervals in the two runs, so it is limited
+by `pointing_wigner_atol = 1e-10`. Maps of two seeds differ by an RMS of
+0.09 to 0.18.
+
+| Run | Wall time |
+| --- | ---: |
+| One sky, one error | 293 s |
+| One sky, three seeds | 285 s |
+| Eight skies with eight seeds, scaled from every eighth pixel block | 874 s |
