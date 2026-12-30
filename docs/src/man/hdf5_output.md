@@ -24,6 +24,9 @@ part = read_pointing_hdf5("output/maps.h5"; pixels=1:1024, skies=1:2)
 | `committed_pixels`, `block_completed`, `run_state` | | Completion records |
 | `provenance`, `fingerprint` | | Configuration, input and source hashes |
 
+The last axis has one entry per input sky, or one per seed when a run uses
+[a different error in every map](@ref "A different error in every map").
+
 By default the reader rejects an unfinished run. With `require_complete=false`
 it returns the committed pixels and masks the others.
 

@@ -163,7 +163,8 @@ function merge_pointing_shards(paths,output_dir;resume::Bool=false,sky_batch_siz
         writer.state[1]=UInt8(complete ? 1 : 3);HDF5.flush(writer.file)
         if !ispath(config_path);open(io->TOML.print(io,cfg;sorted=true),config_path,"w");end
         summary=Dict("status"=>"merged","complete"=>complete,"streamed_output"=>true,"saved_sufficient_statistics"=>true,
-            "run_fingerprint"=>fingerprint,"num_skies"=>ns,"counts"=>Dict("selected_hits"=>selected),
+            "run_fingerprint"=>fingerprint,"num_maps"=>ns,
+            "num_skies"=>haskey(attrs,"map_sky_index") ? maximum(read(attrs["map_sky_index"])) : ns,"counts"=>Dict("selected_hits"=>selected),
             "completed_blocks"=>count(==(1),read(writer.done)),"planned_blocks"=>nblocks,"resumed_blocks"=>resumed,"shards"=>paths,"wall_seconds"=>time()-started,
             "disk_space"=>disk===nothing ? Dict("checked"=>false) : Scanvolver.disk_space_summary(disk))
         if science!==nothing

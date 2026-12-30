@@ -51,6 +51,8 @@ function prepare_case_problem(cfg,input_dir;sky_batch_size,group_beams,detector_
     isfinite(c["rcond"]) && 0<=c["rcond"]<1 || throw(ArgumentError("invalid reciprocal-condition threshold"))
     ndet>0 || throw(ArgumentError("at least one detector is required"))
     use_hwp=hwp_enabled(cfg)
+    method=SV._convolution_method(cfg)
+    method===:local_signal && check_local_signal_config(cfg)
     pointing_errors=SV._on_the_fly_pointing_errors(cfg)
     gain_errors=SV._on_the_fly_gain_errors(cfg)
     polarization_angles=SV._on_the_fly_polarization_angles(cfg)
@@ -73,11 +75,19 @@ function prepare_case_problem(cfg,input_dir;sky_batch_size,group_beams,detector_
     groups=detector_groups(detector_order,beam_keys,group_beams)
     mode_limit=use_hwp ? (cfg["scan"]["hwp"]=="ideal" ? 3 : 5) : 1
     moment_channels=max(1,gain_channels)
+    # Without seeds, map i belongs to sky i in both methods.
+    maps=method===:local_signal ? output_maps(nsky,only(pointing_errors),SV._pointing_error_realizations(cfg)) : nothing
+    nmaps=maps===nothing ? nsky : length(maps)
     group_moment_buffers=any(g->length(g)>1,groups) ? mode_limit*moment_channels : 0
     moment_buffers=mode_limit*moment_channels+group_moment_buffers
     physical_cp=cp
     beam_cache=PreparedBeamCache(beam_bank,physical_cp,cfg;precision=T,budget=beam_cache_budget)
-    requested_cp=SV._geometry_params(physical_cp,get_beam!(beam_cache,first(beam_keys)))
+    first_beam=get_beam!(beam_cache,first(beam_keys))
+    requested_cp=SV._geometry_params(physical_cp,first_beam)
+    # Memory-model inputs of the local-signal method; it keeps no moments.
+    local_orders=method===:local_signal ? [group.n for group in SV._local_signal_groups(first_beam)] : nothing
+    maps_per_sky=method===:local_signal && nsky==1 ? nmaps : 1
+    method===:local_signal && (moment_buffers=0)
     mp=SV._pointing_scan_plan(requested_cp,pointing_error_max;beta_order=requested_order,precision=T)
     cp=requested_cp
     pointing_atol=nothing
@@ -90,7 +100,7 @@ function prepare_case_problem(cfg,input_dir;sky_batch_size,group_beams,detector_
         cp,mp=SV._pointing_accuracy_plan(requested_cp,requested_order,mp.beta_max,pointing_atol;precision=T)
         pointing_error_max>0 && (pointing_reservation=SV._pointing_reservation(cp,mp,pointing_atol))
     end
-    (;h,c,dets,ndet,T,use_hwp,weights,bank,sky_cache,observations,beam_bank,nsky,batch_size,physical_cp,beam_indices,beam_keys,polarization_angles,groups,mode_limit,group_moment_buffers,moment_buffers,beam_cache,cp,mp,pointing_errors,gain_errors,gain_delta,gain_channels,pointing_error_max,requested_cp,requested_order,pointing_atol,pointing_reservation,reference,reference_science)
+    (;h,c,dets,ndet,T,use_hwp,weights,bank,sky_cache,observations,beam_bank,nsky,batch_size,physical_cp,beam_indices,beam_keys,polarization_angles,groups,mode_limit,group_moment_buffers,moment_buffers,beam_cache,cp,mp,pointing_errors,gain_errors,gain_delta,gain_channels,pointing_error_max,requested_cp,requested_order,pointing_atol,pointing_reservation,reference,reference_science,method,maps,nmaps,local_orders,maps_per_sky)
 end
 
 function pointing_fingerprint_settings(;selection,coverage_block,chunk_capacity,l_tile,batch_size,

@@ -77,6 +77,7 @@ for example `cfg["convolution"]["kappa"] = 16`.
 | `precision` | `"Float64"` or `"Float32"`; see [Float32 or Float64](precision.md) |
 | `rcond` | Pixels whose normal matrix has a reciprocal condition number at or below this value become `NaN` |
 | `detector_pair` | `"none"` (default), `"qpair"` or `"upair"`; see [Detector pairs](detector_pairs.md) |
+| `method` | `"operator"` (default) or `"local_signal"`; see [Convolution method](@ref) |
 
 **`[[detector]]`**, one entry per detector
 
@@ -114,6 +115,28 @@ the nominal angle. With `polarization_angle_output = "delta"` in
 default `"signal"` gives the full signal. See
 [Polarization angle error on the GPU](@ref) for the sign convention and the
 combination with a HWP.
+
+## Convolution method
+
+`method` selects the order of the calculation. The maps agree to rounding error.
+
+| `method` | Calculation | Supports |
+|:---|:---|:---|
+| `"operator"` | Combines the scan with the beam, then applies the result to every sky | Everything on this page |
+| `"local_signal"` | Combines every sky with the beam around each pixel centre, then reads the samples | One detector, without `detector_pair` |
+
+With `"operator"`, one more sky costs little, but another pointing error repeats
+the whole calculation. With `"local_signal"`, the scan is only needed to read the
+samples, so another pointing error costs little. It is required for
+[a different error in every map](@ref "A different error in every map").
+
+```toml
+[convolution]
+method = "local_signal"
+```
+
+Gain errors, polarization angle errors and every HWP response work with both
+methods.
 
 ## Planning, checkpoints and several GPUs
 

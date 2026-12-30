@@ -70,13 +70,30 @@ function _pointing_error_extent(error::_SamplePointingError)
     return nextfloat(mean_radius+spread*_POINTING_NORMAL_RADIUS_BOUND)
 end
 
-function _pointing_error_table(value)
+function _pointing_error_table(value;shared::Bool=false)
     value isa AbstractDict || throw(ArgumentError("pointing_error must be a TOML table"))
     allowed=("dx_rad","dy_rad","sigma_x_rad","sigma_y_rad","seed")
-    all(key->key in allowed,keys(value)) || throw(ArgumentError(
-        "pointing_error accepts dx_rad, dy_rad, sigma_x_rad, sigma_y_rad and seed",
+    all(key->key in allowed || (shared && key=="seeds"),keys(value)) || throw(ArgumentError(
+        "pointing_error accepts dx_rad, dy_rad, sigma_x_rad, sigma_y_rad and seed; "*
+        "the shared systematics.pointing_error table also accepts seeds",
     ))
     return value
+end
+
+_is_pointing_seed(seed)=seed isa Integer && !(seed isa Bool) && 0<=seed<=typemax(Int64)
+
+"Seeds of `systematics.pointing_error.seeds`, one per output map, or nothing."
+function _pointing_error_seeds(cfg)
+    shared=_pointing_error_table(get(_systematics_table(cfg),"pointing_error",Dict{String,Any}());shared=true)
+    haskey(shared,"seeds") || return nothing
+    seeds=shared["seeds"]
+    seeds isa AbstractVector && !isempty(seeds) && all(_is_pointing_seed,seeds) ||
+        throw(ArgumentError("pointing_error.seeds must be a nonempty list of nonnegative signed 64-bit integers"))
+    (haskey(shared,"seed") || any(d->haskey(get(d,"pointing_error",Dict{String,Any}()),"seed"),cfg["detector"])) &&
+        throw(ArgumentError("give either pointing_error.seed or pointing_error.seeds"))
+    _convolution_method(cfg)===:local_signal ||
+        throw(ArgumentError("pointing_error.seeds requires convolution.method = local_signal"))
+    return Vector{Int64}(seeds)
 end
 
 function _pointing_clock(scan)
@@ -128,7 +145,7 @@ function _pointing_error_model(settings, detector, scan)
     sigma_x>=0 && sigma_y>=0 ||
         throw(ArgumentError("pointing jitter standard deviations must be nonnegative"))
     seed=get(settings,"seed",0)
-    seed isa Integer && !(seed isa Bool) && 0<=seed<=typemax(Int64) ||
+    _is_pointing_seed(seed) ||
         throw(ArgumentError("pointing_error.seed must be a nonnegative signed 64-bit integer"))
     key=stream=UInt64(0);offset=Int64(0)
     if !iszero(sigma_x) || !iszero(sigma_y)
@@ -147,16 +164,29 @@ function _pointing_error_model(settings, detector, scan)
 end
 
 "Parse shared defaults and detector-local overrides once during problem setup."
-function _on_the_fly_pointing_errors(cfg)
+function _on_the_fly_pointing_errors(cfg;seed=nothing)
     systematics=_systematics_table(cfg)
-    defaults=_pointing_error_table(get(systematics,"pointing_error",Dict{String,Any}()))
+    defaults=_pointing_error_table(get(systematics,"pointing_error",Dict{String,Any}());shared=true)
+    _pointing_error_seeds(cfg)
     scan=get(cfg,"scan",Dict{String,Any}())
     errors=map(cfg["detector"]) do detector
         overrides=_pointing_error_table(get(detector,"pointing_error",Dict{String,Any}()))
-        _pointing_error_model(merge(defaults,overrides),detector,scan)
+        settings=Dict{String,Any}(merge(defaults,overrides))
+        seed===nothing || (settings["seed"]=seed)
+        _pointing_error_model(settings,detector,scan)
     end
     names=[String(d["name"]) for (d,e) in zip(cfg["detector"],errors) if _pointing_is_stochastic(e)]
     allunique(names) || throw(ArgumentError("stochastic pointing errors require unique detector names"))
+    return errors
+end
+
+"One pointing error per seed of `pointing_error.seeds` for a single detector, or nothing."
+function _pointing_error_realizations(cfg)
+    seeds=_pointing_error_seeds(cfg)
+    seeds===nothing && return nothing
+    errors=[only(_on_the_fly_pointing_errors(cfg;seed)) for seed in seeds]
+    all(_pointing_is_stochastic,errors) ||
+        throw(ArgumentError("pointing_error.seeds requires a nonzero sigma_x_rad or sigma_y_rad"))
     return errors
 end
 
@@ -171,6 +201,8 @@ function _pointing_error_run_metadata(cfg, errors, bound)
         metadata["counter_rule"]=_POINTING_COUNTER_RULE
         metadata["key_scheme"]=_POINTING_KEY_SCHEME
     end
+    seeds=_pointing_error_seeds(cfg)
+    seeds===nothing || (metadata["seeds"]=seeds)
     return metadata
 end
 
@@ -187,7 +219,7 @@ function _read_pointing_error_run_metadata(file)
     haskey(attrs,"pointing_error_model") || return nothing
     result=Dict{String,Any}()
     for key in ("model","offset_bound_rad","rng","counter_origin_s",
-                "counter_sampling_rate_hz","counter_rule","key_scheme")
+                "counter_sampling_rate_hz","counter_rule","key_scheme","seeds")
         name="pointing_error_"*key
         haskey(attrs,name) && (result[key]=read(attrs[name]))
     end

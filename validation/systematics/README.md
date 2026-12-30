@@ -775,3 +775,16 @@ The first-order covariance was evaluated on each of the CMB, 140-GHz
 and 402-GHz runs. The result directory contains the combined summary JSON, direct first-order position
 covariance, foreground and frequency comparison JSON, spectra,
 GPU verification, representative maps and 18 figures.
+
+## Local-signal method
+
+```bash
+run=$(mktemp -d)
+julia --project=notebook validation/systematics/test_local_signal.jl "$run"
+```
+
+The test compares `convolution.method = "local_signal"` with the operator
+method and with the direct Wigner sum of the gain test. It covers every HWP
+response, gain and polarization angle errors, one seed per sky, several seeds
+on one sky, split rings, interrupted and resumed runs, Float32, and the
+settings that must be rejected. With two GPUs it also checks a parallel run.

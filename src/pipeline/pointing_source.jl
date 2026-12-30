@@ -11,7 +11,8 @@ first. Needs a CUDA GPU.
 - `output_dir`: directory for the results. An existing result is never overwritten.
 
 The optional tables of `config["systematics"]` add pointing, gain and polarization-angle
-errors to the signal; the map is solved with the nominal pointing. See
+errors to the signal; the map is solved with the nominal pointing. A list of pointing
+error seeds gives one map per seed instead of one per sky. See
 [Instrument systematics](@ref).
 
 Get the keywords from [`plan_pointing_convolution`](@ref), which fits them to the GPU

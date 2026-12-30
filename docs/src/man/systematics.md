@@ -90,6 +90,39 @@ their largest relative beta in each time chunk. The maximum over all detectors i
 a small numerical margin before constructing the Wigner table. No additional
 scan pass or per-sample angle arrays are saved.
 
+### A different error in every map
+
+`seeds` replaces `seed` and computes one map per seed in a single run. It needs
+`method = "local_signal"`:
+
+```toml
+[convolution]
+method = "local_signal"
+
+[systematics.pointing_error]
+sigma_x_rad = 0.0000484813681109536
+sigma_y_rad = 0.0000484813681109536
+seeds = [1, 2, 3]
+```
+
+| Input skies | `seeds` | Output maps |
+|:---|:---|:---|
+| One | Any number | Map `i` has the input sky and the error of `seeds[i]` |
+| Several | One per sky | Map `i` has sky `i` and the error of `seeds[i]` |
+
+Each map equals the map of a separate run with `seed = seeds[i]`, up to rounding
+error and the tolerance `pointing_wigner_atol`: all maps of a run share one beta
+interval and one `kappa` and `beta_order`, which cover every seed. The offsets
+`dx_rad` and `dy_rad` are common to all maps, and at least one of `sigma_x_rad`
+and `sigma_y_rad` must be positive. Hits and polarization statistics do not
+depend on the error and are stored once.
+
+The seeds are recorded in the summary (`pointing_error.seeds`) and as the
+attribute `pointing_error_seeds` of `maps.h5`; the attribute `map_sky_index`
+gives the input sky of each map.
+
+### Numerical orders
+
 The optional convolution settings below select the absolute Wigner-element
 approximation tolerance and let both numerical orders be determined from the
 measured interval:
