@@ -8,7 +8,8 @@ using Healpix: Resolution, pix2angRing, ang2pixRing, getringinfo,
     numOfRings, max_pixrad
 using LinearAlgebra: cond, lu
 using SpecialFunctions: loggamma
-using StaticArrays: @SMatrix
+using StaticArrays: @SMatrix, SMatrix, SVector
+using TOML: TOML
 using WignerFamilies: wigner3j_f
 
 include("rotation.jl")
@@ -49,6 +50,7 @@ include("pipeline/convolve_to_hdf5.jl")
 include("pipeline/detector_groups.jl")
 include("pipeline/pointing_source.jl")
 include("pipeline/pointing_hdf5.jl")
+include("pipeline/white_noise.jl")
 include("pipeline/disk_space.jl")
 include("pipeline/detector_pairs.jl")
 
@@ -86,6 +88,7 @@ export RingConvolution, ring_stokes
 export convolve_to_hdf5, read_ring_hdf5
 export convolve_pointing_to_hdf5, read_pointing_hdf5, merge_pointing_hdf5
 export plan_pointing_convolution
+export white_noise_maps, white_noise_covariance
 export pointing_checkpoint_bytes, pointing_disk_requirement, disk_space_report, InsufficientDiskSpaceError
 export convolve_detector_groups_to_hdf5, detector_group_batches
 export grouped_ring_stokes, reduce_detector_accumulators, read_group_ring_hdf5
