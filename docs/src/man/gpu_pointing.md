@@ -92,8 +92,9 @@ for example `cfg["convolution"]["kappa"] = 16`.
 | `beam_index` | 1-based beam in `beam_alm.h5`; defaults to the position of the entry |
 | `hwp_angle_offset_rad` | Added to the HWP angle for this detector; default 0 |
 
-One HWP response applies to all detectors. Detector-specific HWP tables and
-detector noise are not supported.
+One HWP response applies to all detectors. Detector-specific HWP tables are not
+supported. White detector noise is added to the finished maps; see
+[Detector noise](noise.md).
 
 For pointing systematics, `[systematics.pointing_error]` gives shared
 detector-frame offsets and Gaussian jitter settings, with optional

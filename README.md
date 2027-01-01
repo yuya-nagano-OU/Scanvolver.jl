@@ -192,7 +192,8 @@ Current limitations:
 - The scan-buffer HDF5 drivers record which rings are complete but do not
   resume an interrupted run; the on-the-fly pointing driver resumes from
   verified pixel-block checkpoints.
-- Detector noise is not simulated.
+- White detector noise is available for on-the-fly runs (`white_noise_maps`).
+  Correlated (1/f) noise and noise in the scan-buffer drivers are not simulated.
 - Julia versions older than 1.12 have not yet been validated.
 
 ## Testing

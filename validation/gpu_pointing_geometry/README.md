@@ -285,7 +285,8 @@ even if an interrupted write left stale finite values. Julia map axes are
 `(pixel,stokes,sky)`; raw RHS axes are `(pixel,spin0_or_spin2,sky)`. Statistics
 include per-detector hits and psi2/psi4 sums, weight sums, combined mean h2/h4,
 inverse conditions and detector HWP mode records. They permit a fresh normal
-matrix solve without regenerating pointings. Noise generation is a later task.
+matrix solve without regenerating pointings. `white_noise_maps` draws white
+detector noise from them.
 With HWP, the legacy-named `detector_psi2_sum` / `detector_psi4_sum` datasets
 contain sums in the demodulation angle `chi=psi+2eta`; the file records that
 convention explicitly.

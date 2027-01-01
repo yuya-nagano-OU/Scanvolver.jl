@@ -27,6 +27,7 @@ makedocs(
             "HWP convolution" => "man/hwp_convolution.md",
             "Real Stokes spin reduction" => "man/spin_reduction.md",
             "Instrument systematics" => "man/systematics.md",
+            "Detector noise" => "man/noise.md",
             "Skies and detectors" => "man/detectors.md",
             "Matched Q/U detector pairs" => "man/detector_pairs.md",
             "Choosing kappa" => "man/kappa_estimation.md",

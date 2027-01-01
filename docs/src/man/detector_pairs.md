@@ -22,10 +22,9 @@ The input Q+ beam must be calibrated to this nominal analyzer frame.
 
 The on-the-fly driver combines all supplied trajectories into its usual
 single IQU map per input sky. Each analyzer receives the configured trajectory
-weight. This assumes matched intensity beams, equal weights within each pair,
-and the existing noiseless calculation. The general explicit-detector route
-remains available for beam mismatch. A pair still needs scan-angle/HWP
-coverage to determine both Q and U.
+weight. This assumes matched intensity beams and equal weights within each pair.
+The general explicit-detector route remains available for beam mismatch. A pair
+still needs scan-angle/HWP coverage to determine both Q and U.
 
 ## Reuse and arithmetic
 
