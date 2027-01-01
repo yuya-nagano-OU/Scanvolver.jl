@@ -218,3 +218,16 @@ not the GPU kernels.
 ## License
 
 Scanvolver.jl is released under the MIT License. See [`LICENSE`](LICENSE).
+
+The MIT License covers the code in this repository. Two packages that Scanvolver
+calls are licensed under the GNU General Public License (GPL). They are not
+included here and are installed separately:
+
+| Package | License | Use in Scanvolver |
+| --- | --- | --- |
+| [Healpix.jl](https://github.com/JuliaAstro/Healpix.jl) | GPL, version 2 or later | Required |
+| [Falcons.jl](https://github.com/yusuke-takase/Falcons.jl) | GPL, version 3 | Optional, for on-the-fly pointing |
+
+If you distribute Scanvolver together with these packages, for example in a
+container image or a compiled application, the combined work must be distributed
+under the GPL (version 3 if it includes Falcons.jl).
